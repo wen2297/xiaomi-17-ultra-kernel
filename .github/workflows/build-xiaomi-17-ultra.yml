@@ -81,10 +81,16 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            aria2 bc binutils bison ccache curl file flex gcc-aarch64-linux-gnu git \
-            libdw-dev libelf-dev libssl-dev make perl python-is-python3 \
+            aria2 bc binutils bison ccache curl file flex \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev-arm64-cross \
+            git libdw-dev libelf-dev libssl-dev make perl python-is-python3 \
             unzip zip
           df -h
+
+      - name: Build Nezha SM8850 Adaptive Tuner (KernelSU-Next module)
+        run: |
+          chmod +x scripts/*.sh
+          scripts/build_tuner_module.sh "$GITHUB_WORKSPACE/dist"
 
       - name: Configure ccache
         run: |
@@ -257,10 +263,6 @@ jobs:
           echo "=== ccache stats ==="
           ccache -s
           ls -lh "$COMMON_DIR/out/arch/arm64/boot/Image"
-
-      - name: Build Nezha SM8850 Adaptive Tuner (KernelSU-Next module)
-        run: |
-          scripts/build_tuner_module.sh "$GITHUB_WORKSPACE/dist"
 
       - name: Verify kernel & package boot-only ARM64 AnyKernel3 zip
         id: package
