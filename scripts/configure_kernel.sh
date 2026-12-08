@@ -2,9 +2,11 @@
 set -euo pipefail
 
 # Configure gki_defconfig and localversion for Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4)
-# KernelSU-Next (NO SUSFS) + Performance + Power Saving + Advanced Features.
+# Consumes configs/nezha_perf_power.fragment as single source of truth, then applies
+# workflow feature toggles. Official KernelSU (NO SUSFS).
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BASE_FRAGMENT="$REPO_ROOT/configs/nezha_perf_power.fragment"
 
 COMMON_DIR="${1:?Usage: $0 <common_kernel_dir>}"
 DEFCONFIG="$COMMON_DIR/arch/arm64/configs/gki_defconfig"
@@ -20,49 +22,27 @@ if [[ ! -f "$DEFCONFIG" ]]; then
   echo "[ERROR] gki_defconfig not found: $DEFCONFIG" >&2
   exit 1
 fi
+if [[ ! -f "$BASE_FRAGMENT" ]]; then
+  echo "[ERROR] Base fragment not found: $BASE_FRAGMENT" >&2
+  exit 1
+fi
 
-echo "[+] Applying base Xiaomi 17 Ultra (nezha) performance/power/advanced config..."
+echo "[+] Applying Xiaomi 17 Ultra (nezha) config from $BASE_FRAGMENT..."
 
 # Clean -dirty suffix & set clean UTS_RELEASE localversion
 SETLOCALVERSION="$COMMON_DIR/scripts/setlocalversion"
 sed -i 's/ -dirty//g' "$SETLOCALVERSION"
 sed -i 's/${scm_version}//g' "$SETLOCALVERSION"
 
-# Replace default CONFIG_LOCALVERSION="-4k" with clean Xiaomi 17 Ultra KMI string
 CLEAN_SUFFIX="${KERNEL_SUFFIX#-}"
 sed -i "s|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"-${CLEAN_SUFFIX}\"|" "$DEFCONFIG"
 
-# Core + Xiaomi SM8850 + KernelSU-Next (NO SUSFS)
-cat >> "$DEFCONFIG" <<'EOF'
-
-# === Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) Custom Configuration ===
-CONFIG_LOCALVERSION_AUTO=n
-CONFIG_RFKILL=y
-CONFIG_HEADERS_INSTALL=y
-CONFIG_KSU=y
-CONFIG_KSU_DEBUG=n
-CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
-CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
-CONFIG_TMPFS_XATTR=y
-CONFIG_TMPFS_POSIX_ACL=y
-CONFIG_ZRAM_BACKEND_LZ4=y
-CONFIG_ZRAM_BACKEND_ZSTD=y
-CONFIG_ZRAM_MULTI_COMP=y
-CONFIG_ZRAM_WRITEBACK=y
-CONFIG_TCP_CONG_ADVANCED=y
-CONFIG_TCP_CONG_CUBIC=y
-CONFIG_TCP_CONG_BBR=y
-CONFIG_TCP_CONG_VEGAS=y
-CONFIG_TCP_CONG_NV=y
-CONFIG_TCP_CONG_WESTWOOD=y
-CONFIG_TCP_CONG_HTCP=y
-CONFIG_TCP_CONG_BRUTAL=y
-CONFIG_NET_SCH_FQ=y
-CONFIG_NET_SCH_FQ_CODEL=y
-CONFIG_NET_SCH_CAKE=y
-CONFIG_NET_SCH_DEFAULT=y
-CONFIG_DEFAULT_FQ_CODEL=y
-EOF
+# Append single-source-of-truth base fragment (strip comments/blank lines cleanly)
+{
+  echo ""
+  echo "# === Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) Base Fragment ==="
+  grep -vE '^[[:space:]]*(#|$)' "$BASE_FRAGMENT"
+} >> "$DEFCONFIG"
 
 if [[ "$BBR_DEFAULT" == "true" ]]; then
   echo 'CONFIG_DEFAULT_TCP_CONG="bbr"' >> "$DEFCONFIG"
@@ -120,4 +100,4 @@ fi
 # Strictly ensure NO SUSFS options exist
 sed -i '/CONFIG_KSU_SUSFS/d' "$DEFCONFIG"
 
-echo "[+] gki_defconfig configured with LOCALVERSION=-${CLEAN_SUFFIX} (NO SUSFS)."
+echo "[+] gki_defconfig configured with LOCALVERSION=-${CLEAN_SUFFIX} (Official KernelSU, NO SUSFS)."

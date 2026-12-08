@@ -13,9 +13,21 @@ LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-true}"
 BETTER_NET="${BETTER_NET:-true}"
 BBG_ENABLE="${BBG_ENABLE:-true}"
 
+apply_optional_patch() {
+  local label="$1"
+  local patch_file="$2"
+  echo "[+] Applying ${label}..."
+  if patch -p1 --dry-run -N -F 3 < "$patch_file" >/dev/null 2>&1; then
+    patch -p1 -N -F 3 < "$patch_file"
+  else
+    echo "    [WARN] ${label} had partial/already-applied hunks; applying with --forward..."
+    patch -p1 -N -F 3 < "$patch_file" || true
+  fi
+}
+
 pushd "$COMMON_DIR" >/dev/null
 
-# 1. Xiaomi SM8850 DRM clone validation bypass
+# 1. Xiaomi SM8850 DRM clone validation bypass (mandatory)
 echo "[+] Applying Xiaomi SM8850 DRM clone validation bypass patch..."
 if ! grep -q 'bypassing clone validation for crtc' drivers/gpu/drm/drm_atomic_helper.c; then
   patch -p1 -N -F 3 < "$REPO_ROOT/patches/xiaomi-sm8850/0001-drm-bypass-clone-validation.patch"
@@ -47,21 +59,19 @@ fi
 
 # 3. LZ4 1.10.0 + ZSTD 1.5.7 performance upgrade patches
 if [[ "$LZ4_ZSTD_ENABLE" == "true" ]]; then
-  echo "[+] Applying LZ4 1.10.0 & ZSTD 1.5.7 ZRAM upgrade patches..."
-  patch -p1 -N -F 3 < "$REPO_ROOT/patches/zram/001-lz4.patch" || echo "[WARN] 001-lz4.patch had partial/already-applied hunks"
-  patch -p1 -N -F 3 < "$REPO_ROOT/patches/zram/002-zstd.patch" || echo "[WARN] 002-zstd.patch had partial/already-applied hunks"
+  apply_optional_patch "LZ4 1.10.0 upgrade" "$REPO_ROOT/patches/zram/001-lz4.patch"
+  apply_optional_patch "ZSTD 1.5.7 upgrade" "$REPO_ROOT/patches/zram/002-zstd.patch"
 fi
 
 # 4. VINTF CONFIG_IP6_NF_NAT hide patch (prevents Android boot warning dialog)
 if [[ "$BETTER_NET" == "true" ]]; then
-  echo "[+] Applying VINTF config_data IPv6 NAT compatibility patch..."
-  patch -p1 -N -F 3 < "$REPO_ROOT/patches/common/0001-hide-ip6-nf-nat-vintf.patch" || echo "[WARN] config_data patch already applied"
+  apply_optional_patch "VINTF config_data IPv6 NAT hide" "$REPO_ROOT/patches/common/0001-hide-ip6-nf-nat-vintf.patch"
 fi
 
 # 5. CVE-2026-43499 rtmutex security fix (skip cleanly if already upstream)
 echo "[+] Checking CVE-2026-43499 rtmutex fix..."
 if ! grep -q 'struct task_struct \*waiter_task = waiter->task;' kernel/locking/rtmutex.c; then
-  patch -p1 -N -F 3 < "$REPO_ROOT/patches/common/0002-cve-2026-43499-rtmutex-6.12.patch" || echo "[WARN] rtmutex patch skipped (context changed)"
+  apply_optional_patch "CVE-2026-43499 rtmutex fix" "$REPO_ROOT/patches/common/0002-cve-2026-43499-rtmutex-6.12.patch"
 else
   echo "    -> Already present upstream, skipping."
 fi
@@ -73,5 +83,14 @@ if [[ "$BBG_ENABLE" == "true" ]]; then
   sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
 fi
 
+# Report and clean any .rej / .orig files so tree stays auditable
+REJ_COUNT="$(find . -name '*.rej' | wc -l)"
+if (( REJ_COUNT > 0 )); then
+  echo "[WARN] Found $REJ_COUNT patch reject file(s):"
+  find . -name '*.rej'
+  find . -name '*.rej' -delete
+fi
+find . -name '*.orig' -delete
+
 popd >/dev/null
-echo "[+] All kernel patches applied successfully."
+echo "[+] All kernel patches applied."

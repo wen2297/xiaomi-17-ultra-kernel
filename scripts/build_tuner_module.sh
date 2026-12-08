@@ -36,6 +36,7 @@ cp -f "$MOD_SRC/module.prop" \
       "$MOD_SRC/uninstall.sh" \
       "$MOD_SRC/nezha-tunerd.sh" \
       "$MOD_SRC/games.list" \
+      "$MOD_SRC/videos.list" \
       "$STAGE_DIR/"
 
 chmod 755 "$STAGE_DIR/bin/nezha_touchctl" \

@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Integrate official KernelSU-Next (NO SUSFS) into android16-6.12 GKI common tree
+# Integrate official KernelSU (tiann/KernelSU, NO SUSFS) into android16-6.12 GKI
 # and patch Kbuild out-of-tree (O=out) KSU_KERNEL_DIR resolution bug.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../configs/sm8850_base.env
 source "$REPO_ROOT/configs/sm8850_base.env"
 
-WORKDIR="${1:?Usage: $0 <workspace_dir> [ksunext_ref]}"
-KSUNEXT_REF="${2:-$KSUNEXT_DEFAULT_REF}"
+WORKDIR="${1:?Usage: $0 <workspace_dir> [ksu_ref]}"
+KSU_REF="${2:-$KSU_DEFAULT_REF}"
 
 COMMON_DIR="$WORKDIR/common"
-KSUN_DIR="$WORKDIR/KernelSU-Next"
+KSU_DIR="$WORKDIR/KernelSU"
 DRIVER_DIR="$COMMON_DIR/drivers"
 
 if [[ ! -d "$DRIVER_DIR" ]]; then
@@ -20,15 +20,15 @@ if [[ ! -d "$DRIVER_DIR" ]]; then
   exit 1
 fi
 
-echo "[+] Setting up KernelSU-Next (ref: $KSUNEXT_REF, NO SUSFS)..."
-rm -rf "$KSUN_DIR"
-git clone "$KSUNEXT_REPO" "$KSUN_DIR"
+echo "[+] Setting up official KernelSU (tiann/KernelSU, ref: $KSU_REF, NO SUSFS)..."
+rm -rf "$KSU_DIR"
+git clone "$KSU_REPO" "$KSU_DIR"
 
-pushd "$KSUN_DIR" >/dev/null
-if [[ "$KSUNEXT_REF" == "latest" ]]; then
+pushd "$KSU_DIR" >/dev/null
+if [[ "$KSU_REF" == "latest" ]]; then
   TARGET_REF="$(git describe --tags --abbrev=0)"
 else
-  TARGET_REF="$KSUNEXT_REF"
+  TARGET_REF="$KSU_REF"
 fi
 git checkout "$TARGET_REF"
 
@@ -38,20 +38,19 @@ KSU_TAG="$(git describe --tags --abbrev=0 2>/dev/null || echo "$TARGET_REF")"
 KSU_SHA="$(git rev-parse --short HEAD)"
 popd >/dev/null
 
-echo "[+] KernelSU-Next checked out: tag=$KSU_TAG sha=$KSU_SHA version=$KSU_VERSION"
+echo "[+] Official KernelSU checked out: tag=$KSU_TAG sha=$KSU_SHA version=$KSU_VERSION"
 
 # Patch Kbuild: fix O=out relative $(srctree)/$(src) -> ../../drivers/kernelsu bug on Linux 6.12
-KBUILD_FILE="$KSUN_DIR/kernel/Kbuild"
+KBUILD_FILE="$KSU_DIR/kernel/Kbuild"
 if grep -q 'KSU_KERNEL_DIR := \$(srctree)/\$(src)' "$KBUILD_FILE"; then
-  echo "[+] Patching KernelSU-Next Kbuild for O=out include path resolution..."
+  echo "[+] Patching KernelSU Kbuild for O=out include path resolution..."
   sed -i 's|KSU_KERNEL_DIR := \$(srctree)/\$(src)|KSU_KERNEL_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))|' "$KBUILD_FILE"
 fi
 
-# Verify patched line
 grep -n 'KSU_KERNEL_DIR' "$KBUILD_FILE"
 
 # Wire drivers/kernelsu symlink, Makefile, and Kconfig
-ln -sfn "$(realpath --relative-to="$DRIVER_DIR" "$KSUN_DIR/kernel")" "$DRIVER_DIR/kernelsu"
+ln -sfn "$(realpath --relative-to="$DRIVER_DIR" "$KSU_DIR/kernel")" "$DRIVER_DIR/kernelsu"
 
 if ! grep -q 'kernelsu' "$DRIVER_DIR/Makefile"; then
   printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$DRIVER_DIR/Makefile"
@@ -71,4 +70,4 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   echo "ksu_tag=$KSU_TAG" >> "$GITHUB_OUTPUT"
 fi
 
-echo "[+] KernelSU-Next integration complete (SUSFS NOT included)."
+echo "[+] Official KernelSU integration complete (SUSFS NOT included)."

@@ -11,11 +11,11 @@ on:
         options:
           - 'android16-6.12-2026-03'
           - 'android16-6.12-2025-06'
-      ksunext_ref:
-        description: 'KernelSU-Next 版本（標籤或分支，例如 v3.4.2、latest 或 dev；不含 SUSFS）'
+      ksu_ref:
+        description: '官方 KernelSU (tiann/KernelSU) 版本（標籤或分支，例如 v3.3.1、latest 或 main；不含 SUSFS）'
         required: true
         type: string
-        default: 'v3.4.2'
+        default: 'v3.3.1'
       kernel_suffix:
         description: '內核版本後綴（LOCALVERSION，開頭無須加連字號）'
         required: true
@@ -47,7 +47,7 @@ on:
         type: boolean
         default: true
       bbr_default:
-        description: '將 BBR 設為預設 TCP 擁塞控制（關閉則預設 CUBIC 較省電，仍可於系統內切換 BBR/Brutal）'
+        description: '將 BBR 設為預設 TCP 擁塞控制（關閉則預設 CUBIC 較省電，遊戲模式會自動切 BBR+FQ）'
         required: true
         type: boolean
         default: false
@@ -67,14 +67,14 @@ env:
 
 jobs:
   build:
-    name: Build AnyKernel3 (nezha / SM8850)
+    name: Build AnyKernel3 (nezha / SM8850 / Official KSU)
     runs-on: ubuntu-24.04
     permissions:
       contents: write
       actions: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Free runner disk space & install build dependencies
         run: |
@@ -87,7 +87,7 @@ jobs:
             unzip zip
           df -h
 
-      - name: Build Nezha SM8850 Adaptive Tuner (KernelSU-Next module)
+      - name: Build Nezha SM8850 Adaptive Tuner v1.1.0 (KernelSU module)
         run: |
           chmod +x scripts/*.sh
           scripts/build_tuner_module.sh "$GITHUB_WORKSPACE/dist"
@@ -98,12 +98,12 @@ jobs:
           echo "CCACHE_MAXSIZE=3G" >> "$GITHUB_ENV"
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-${{ inputs.kernel_branch }}-${{ inputs.ksunext_ref }}-${{ github.run_id }}
+          key: ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-${{ github.run_id }}
           restore-keys: |
-            ccache-nezha-${{ inputs.kernel_branch }}-${{ inputs.ksunext_ref }}-
+            ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-
             ccache-nezha-${{ inputs.kernel_branch }}-
 
       - name: Download android16-6.12 GKI source & Clang 19 / Rust / build-tools
@@ -153,18 +153,17 @@ jobs:
 
       - name: Sync MiCode popsicle-w-oss reference metadata
         run: |
-          chmod +x scripts/*.sh
           scripts/sync_micode_ref.sh \
             "$GITHUB_WORKSPACE/kernel_workspace" \
             "$GITHUB_WORKSPACE/kernel_workspace/micode-popsicle-w-oss-manifest.txt"
           cat "$GITHUB_WORKSPACE/kernel_workspace/micode-popsicle-w-oss-manifest.txt"
 
-      - name: Integrate KernelSU-Next (NO SUSFS)
+      - name: Integrate Official KernelSU (tiann/KernelSU, NO SUSFS)
         id: ksu
         run: |
-          scripts/setup_ksunext.sh \
+          scripts/setup_ksu.sh \
             "$GITHUB_WORKSPACE/kernel_workspace" \
-            "${{ inputs.ksunext_ref }}"
+            "${{ inputs.ksu_ref }}"
 
       - name: Apply Xiaomi SM8850, ZRAM, VINTF, CVE & Baseband-guard patches
         env:
@@ -254,7 +253,7 @@ jobs:
           echo "[+] Running gki_defconfig..."
           make "${MAKE_BASE_ARGS[@]}" CC="$REAL_CLANG" gki_defconfig
 
-          echo "[+] Installing UAPI headers (for KernelSU-Next preinit support)..."
+          echo "[+] Installing UAPI headers (for Official KernelSU preinit support)..."
           make "${MAKE_BASE_ARGS[@]}" CC="$REAL_CLANG" headers_install
 
           echo "[+] Building kernel Image..."
@@ -282,7 +281,7 @@ jobs:
             "$GITHUB_WORKSPACE/dist"
 
       - name: Upload AnyKernel3 & Tuner build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ steps.package.outputs.zip_name }}
           path: |
@@ -297,39 +296,39 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="nezha-${{ steps.package.outputs.kernel_release }}-$(date +'%Y%m%d-%H%M')"
+          TAG="nezha-${{ steps.package.outputs.kernel_release }}-ksu-$(date +'%Y%m%d-%H%M')"
           ZIP_FILE="$GITHUB_WORKSPACE/dist/${{ steps.package.outputs.zip_name }}"
           TUNER_ZIP="$GITHUB_WORKSPACE/dist/NezhaTuner-SM8850-KSU.zip"
 
           cat > "$GITHUB_WORKSPACE/dist/RELEASE_NOTES.md" <<EOF
-          ## Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) Custom Kernel + Adaptive Tuner
+          ## Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) Official KernelSU + Adaptive Tuner v1.1.0
 
           - **Kernel Release**: \`${{ steps.package.outputs.kernel_release }}\`
           - **Base GKI Branch**: \`${{ inputs.kernel_branch }}\` (Android 16 / 6.12 GKI)
           - **MiCode Reference**: \`MiCode/Xiaomi_Kernel_OpenSource\` (\`popsicle-w-oss\` @ \`${{ env.MICODE_COMMIT }}\`)
-          - **Root Solution**: KernelSU-Next \`${{ steps.ksu.outputs.ksu_tag }}\` (version \`${{ steps.ksu.outputs.ksu_version }}\`) — **不含 SUSFS**
+          - **Root Solution**: 官方 **KernelSU** (\`tiann/KernelSU\`) \`${{ steps.ksu.outputs.ksu_tag }}\` (version \`${{ steps.ksu.outputs.ksu_version }}\`) — **不含 SUSFS**
           - **AnyKernel3**: Boot-only 安全刷入，內建 **ARM64-v8a** \`busybox\` / \`magiskboot\` / \`magiskpolicy\`（相容 SM8850 純 64 位元架構）
 
-          ### 雙模式智慧調教（\`NezhaTuner-SM8850-KSU.zip\`，已內嵌於 AnyKernel3 亦可單獨於 KernelSU-Next 刷入）
-          - **日常省電模式（看影片 / 滑 App / 待機）**：SM8850 兩顆 Prime 大核允許完整休眠（\`cpu6 min_cpus=0\`）、WALT 上遷門檻 \`95 85\`、\`kgsl-3d0/touch_wake=0\`、ADIOS \`20ms\` 省電批次、\`CUBIC + fq_codel\`、Wi-Fi 省電開啟、觸控恢復省電低速待機掃描。
-          - **遊戲模式（自動偵測 HyperOS 遊戲加速 / 遊戲清單，或於 KernelSU-Next 點擊 Action 一鍵切換）**：
-            - **高觸控採樣率與極致跟手性**：透過 SM8850 原生 \`/dev/xiaomi-touch\` (\`TOUCH_IOC_COMMON_DATA\`) 啟用 \`MODE_GAME_MODE (0)\` + \`MODE_ACTIVE_MODE (202)\` 高採樣鎖定 + \`TOUCH_ACTIVE_MODE (1)\` 消除首觸休眠延遲 + 調高跟手性/瞄準靈敏度/連點穩定度，並開啟 \`kgsl-3d0/touch_wake=1\` 與 \`input_boost_ms=120\`。
-            - **幀率與排程穩定**：2+6 全核待命（\`cpu0=6\`、\`cpu6=2\`）、\`top-app uclamp.min=20\` + \`latency_sensitive=1\`、WALT \`sched_boost=1\` / \`sched_low_latency=1\` / \`updownmigrate 65 50\`、壓制後台 \`uclamp.max=20\`、ADIOS \`8ms\` 延遲視窗與 \`1ms\` 讀取目標。
-            - **遊戲網路穩定性**：自動切換 \`BBR + fq\` 精準節流、\`tcp_notsent_lowat=16384\` 降低發送緩衝膨脹、\`tcp_slow_start_after_idle=0\`、\`tcp_low_latency=1\`、\`tcp_ecn=0\`，並於遊戲期間關閉 Wi-Fi \`power_save\` 避免 Ping 突波。
+          ### 智慧三模式調教 v1.1.0（\`NezhaTuner-SM8850-KSU.zip\`）
+          - **零 JVM 輪詢省電守護程式**：移除輪詢 \`settings get\` 帶來的 JVM 喚醒開銷，改用零開銷 \`getprop\` + 輕量 \`topResumedActivity\` + 2 次防誤觸遲滯（拉通知欄/遊戲工具箱不退出遊戲模式）。
+          - **影音極致省電模式（\`video\`）**：看 YouTube / Bilibili / Netflix / 動畫瘋 / 抖音 / 本地播放器時，自動關閉 \`input_boost_ms=0\`、限制 \`cpu0 min_cpus=2\` / \`cpu6 min_cpus=0\`、\`top-app uclamp.max=65\`、\`updownmigrate 98 90\`。
+          - **日常流暢省電模式（\`daily\`）**：滑社群/瀏覽器維持 \`input_boost_ms=40\` 與 120Hz 流暢跟手，2 顆 Prime 超大核完全休眠、\`CUBIC + 即時 tc fq_codel\`、Wi-Fi 省電開啟、ADIOS \`20ms\` 省電批次。
+          - **遊戲極致模式（\`game\`）**：
+            - **硬體高採樣率與極致跟手性**：\`nezha_touchctl\` 動態查詢 SM8850 \`/dev/xiaomi-touch\` 硬體最大值並啟用 \`MODE_GAME_MODE (0)\` + \`MODE_ACTIVE_MODE (202)\` + \`TOUCH_ACTIVE_MODE (1)\` + \`REPORT_RATE\` / \`UP_THRESHOLD\` / \`AIM_SENSITIVITY\` / \`TAP_STABILITY\`（支援在 KernelSU Manager 點擊 Action 查看即時硬體觸控暫存器數值！），同步開啟 \`kgsl-3d0/touch_wake=1\` 與 \`input_boost_ms=120\`。
+            - **幀率與排程穩定**：2+6 全核待命、\`top-app uclamp.min=20\` + \`latency_sensitive=1\`（同時支援 \`/dev/cpuctl\` 與 cgroup v2 \`/sys/fs/cgroup\`）、WALT \`sched_boost=1\` / \`sched_low_latency=1\` / \`updownmigrate 65 50\`、ADIOS \`8ms/1ms\`。
+            - **即時網路低延遲切換**：不只寫 \`default_qdisc\`，同步對已連線的 \`wlan0\` / \`rmnet_data*\` 執行 \`tc qdisc replace ... root fq\` 讓 **BBR + FQ** 立即生效，搭配 \`tcp_notsent_lowat=16384\`、\`tcp_low_latency=1\`、\`tcp_ecn=0\` 與雙重 Wi-Fi 低延遲（\`iw\` + \`wpa_cli SETPOWERMODE 0\`）。
 
           ### 內核整合特性
-          - **小米 SM8850 相容性**：DRM clone validation 修正、DMV vendor hooks 檢查、內建 \`CONFIG_RFKILL=y\`
-          - **網路佇列排程器**：內建 \`fq_codel\`（預設）、\`fq\`（BBR 必備）、\`cake\`
-          - **效能優化**：ADIOS I/O 排程器（\`${{ inputs.adios_enable }}\`）、LZ4 1.10.0 + ZSTD 1.5.7（\`${{ inputs.lz4_zstd_enable }}\`）、Clang 19 O2 優化
-          - **省電優化**：Re-Kernel + Netlink 墓碑凍結支援（\`${{ inputs.rekernel_enable }}\`）、\`CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y\`、無 SUSFS 額外系統呼叫開銷
-          - **進階功能**：Baseband-guard 基帶保護（\`${{ inputs.baseband_guard }}\`）、Mountify (\`TMPFS_XATTR\` / \`TMPFS_POSIX_ACL\`)、進階 Netfilter / IPSet / IPv6 NAT + VINTF 隱藏補丁（\`${{ inputs.better_net }}\`）、完整 TCP 擁塞演算法套件（CUBIC / BBR / Brutal / Vegas / NV / Westwood / HTCP）
+          - **小米 SM8850 相容性**：DRM clone validation 修正、DMV vendor hooks 檢查、內建 \`CONFIG_RFKILL=y\`、\`CONFIG_LRU_GEN_ENABLED=y\`
+          - **網路佇列排程器**：內建 \`fq_codel\`（預設）、\`fq\`（BBR 即時節流）、\`cake\`
+          - **效能 / 省電 / 進階**：ADIOS（\`${{ inputs.adios_enable }}\`）、LZ4 1.10.0 + ZSTD 1.5.7（\`${{ inputs.lz4_zstd_enable }}\`）、Re-Kernel + Netlink（\`${{ inputs.rekernel_enable }}\`）、Baseband-guard（\`${{ inputs.baseband_guard }}\`）、Mountify、Netfilter/IPSet/IPv6 NAT + VINTF 隱藏補丁（\`${{ inputs.better_net }}\`）、CVE-2026-43499 修復
 
           ### SHA256 校驗
           \`\`\`text
           $(cat "$GITHUB_WORKSPACE/dist/SHA256SUMS")
           \`\`\`
 
-          > **安裝建議**：若您已經刷入前版可開機的內核，可直接刷入本次新版 \`AnyKernel3-*.zip\`（含新增 \`fq_codel/fq/cake\` 並自動安裝調教模組），或直接於 KernelSU-Next Manager 單獨安裝 \`NezhaTuner-SM8850-KSU.zip\` 即可立即生效。
+          > **切換官方 KernelSU 提醒**：本版本使用官方 **KernelSU (`tiann/KernelSU`)**，請搭配安裝官方 **KernelSU Manager** APP（與 KernelSU-Next Manager 簽章不同，請先確認使用官方版 Manager）。
           EOF
 
           gh release create "$TAG" \
@@ -337,5 +336,5 @@ jobs:
             "$TUNER_ZIP" \
             "$GITHUB_WORKSPACE/dist/SHA256SUMS" \
             "$GITHUB_WORKSPACE/dist/BUILD_INFO.txt" \
-            --title "Xiaomi 17 Ultra (nezha) ${{ steps.package.outputs.kernel_release }} | KSUNext ${{ steps.ksu.outputs.ksu_tag }} + Adaptive Tuner" \
+            --title "Xiaomi 17 Ultra (nezha) ${{ steps.package.outputs.kernel_release }} | Official KSU ${{ steps.ksu.outputs.ksu_tag }} + Tuner v1.1.0" \
             --notes-file "$GITHUB_WORKSPACE/dist/RELEASE_NOTES.md"

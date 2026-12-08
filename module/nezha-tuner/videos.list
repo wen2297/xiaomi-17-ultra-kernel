@@ -1,0 +1,43 @@
+# Xiaomi 17 Ultra (nezha) Adaptive Tuner - Video / Streaming App List
+# 一行一個套件名稱，可隨時手動編輯：
+# /data/adb/nezha_tuner/videos.list
+# 當前景為影音播放器時，自動切入「影音極致省電模式」（關閉 input_boost、嚴控 Prime 大核喚醒與 uclamp 上限）。
+
+# YouTube / ReVanced / 串流
+com.google.android.youtube
+app.revanced.android.youtube
+com.netflix.mediaclient
+com.disney.disneyplus
+com.amazon.avod.thirdpartyclient
+tv.twitch.android.app
+com.hbo.hbonow
+com.wbd.stream
+com.apple.atve.androidtv.appletv
+
+# 華語影音 / 動漫 / 短影音
+tv.danmaku.bili
+com.bilibili.app.in
+com.bilibili.app.blue
+tw.com.gamer.android.animad
+com.qiyi.video
+com.iqiyi.i18n
+com.tencent.qqlive
+com.tencent.qqlivei18n
+com.youku.phone
+com.ss.android.ugc.aweme
+com.zhiliaoapp.musically
+com.ss.android.ugc.trill
+com.smile.gifmaker
+com.hunantv.imgo.activity
+com.linecorp.linetv
+
+# 本地 / 串流播放器
+com.miui.video
+com.miui.videoplayer
+com.mxtech.videoplayer.ad
+com.mxtech.videoplayer.pro
+org.videolan.vlc
+is.xyz.mpv
+com.plexapp.android
+org.jellyfin.mobile
+com.mb.android
