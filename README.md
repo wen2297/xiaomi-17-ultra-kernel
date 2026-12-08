@@ -43,12 +43,20 @@
 - **省電工作佇列**：啟用 `CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y`。
 - **預設 CUBIC 擁塞控制**：行動網路下功耗更低且更穩定（同時內建 BBR / TCP Brutal / Vegas / NV / Westwood / HTCP，可隨時動態切換）。
 
-### 5. 進階功能
+### 5. 進階功能與智慧雙模式調教（Nezha SM8850 Adaptive Tuner）
+- **低延遲佇列排程器**：內建 `fq_codel`（預設零膨脹佇列）、`fq`（BBR 遊戲精準發包必備）與 `CAKE`。
 - **Baseband-guard（核心級基帶保護）**：啟用 `CONFIG_BBG=y` 並掛載至 LSM（`selinux,baseband_guard`），防止對非用戶分區的意外或惡意寫入。
 - **Mountify 支援**：開啟 `CONFIG_TMPFS_XATTR=y` 與 `CONFIG_TMPFS_POSIX_ACL=y`。
 - **進階網路支援**：完整啟用 Netfilter / IPSet / IPv6 NAT，並套用 `config_data` VINTF 隱藏補丁避免開機跳出「設備內部出現問題」提示。
 - **安全修補**：內建 CVE-2026-43499 (`rtmutex`) 修復檢查。
 - **選配開關**：可於 GitHub Actions 介面一鍵開啟 KPM (`KPatch-Next`) 或切換預設 BBR。
+- **配套雙模式調教模組（`NezhaTuner-SM8850-KSU.zip`）**：隨 AnyKernel3 自動打包（亦可於 Release 單獨在 KernelSU-Next Manager 刷入）：
+  - **日常省電模式（看影片 / 滑 App / 待機）**：SM8850 兩顆 Prime 大核（`cpu6-7`）允許完整休眠（`min_cpus=0`）、WALT 上遷門檻 `95 85`、`kgsl-3d0/touch_wake=0`、ADIOS `20ms` 批次省電、`CUBIC + fq_codel`、Wi-Fi 省電開啟、觸控恢復省電低速待機掃描。
+  - **遊戲模式（自動偵測 HyperOS 遊戲加速 / 遊戲清單，或於 KernelSU-Next 點擊 Action 一鍵切換）**：
+    - **高觸控採樣率與極致跟手性**：透過 SM8850 原生 `/dev/xiaomi-touch` `TOUCH_IOC_COMMON_DATA` 控制程式 `nezha_touchctl` 啟用 `MODE_GAME_MODE (0)` + `MODE_ACTIVE_MODE (202)` 高採樣鎖定 + `TOUCH_ACTIVE_MODE (1)` 消除首觸休眠延遲 + 調高 `UP_THRESHOLD` / `AIM_SENSITIVITY` / `TAP_STABILITY`，並同步開啟 `kgsl-3d0/touch_wake=1` 與 `input_boost_ms=120`。
+    - **排程與幀率穩定**：2+6 全核待命（`cpu0=6`、`cpu6=2`）、`top-app` `uclamp.min=20` + `latency_sensitive=1`、WALT `sched_boost=1` + `sched_low_latency=1` + `updownmigrate 65 50`、壓制後台 `uclamp.max=20`、ADIOS `8ms` 延遲視窗與 `1ms` 讀取目標。
+    - **網路穩定與低 Ping 抖動**：自動切換 `BBR + fq` 精準節流、`tcp_notsent_lowat=16384`（降低發送緩衝膨脹）、`tcp_slow_start_after_idle=0`、`tcp_low_latency=1`、`tcp_ecn=0` 並於遊戲期間關閉 Wi-Fi `power_save`（退出遊戲自動恢復省電）。
+  - 自訂遊戲清單路徑：`/data/adb/nezha_tuner/games.list`；即時狀態檢視：`/data/adb/nezha_tuner/status.log`。
 
 ---
 

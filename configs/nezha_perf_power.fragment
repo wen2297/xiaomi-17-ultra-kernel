@@ -44,6 +44,13 @@ CONFIG_TCP_CONG_WESTWOOD=y
 CONFIG_TCP_CONG_HTCP=y
 CONFIG_TCP_CONG_BRUTAL=y
 
+# Low-latency / Anti-bufferbloat Queue Disciplines (fq_codel default for daily, fq+bbr for gaming, cake optional)
+CONFIG_NET_SCH_FQ=y
+CONFIG_NET_SCH_FQ_CODEL=y
+CONFIG_NET_SCH_CAKE=y
+CONFIG_NET_SCH_DEFAULT=y
+CONFIG_DEFAULT_FQ_CODEL=y
+
 # Advanced Netfilter / IPSet / IPv6 NAT (paired with VINTF config_data hide patch)
 CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
 CONFIG_NETFILTER_XT_SET=y

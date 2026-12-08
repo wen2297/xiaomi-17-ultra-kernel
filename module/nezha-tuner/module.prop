@@ -1,0 +1,6 @@
+id=nezha_tuner
+name=Nezha SM8850 Adaptive Tuner
+version=v1.0.0
+versionCode=100
+author=wen2297
+description=Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) 智慧雙模式調教：日常看影片滑App省電，遊戲模式自動提升觸控採樣率、跟手性、WALT/UClamp、ADIOS與BBR+FQ低延遲網路穩定性。

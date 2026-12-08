@@ -38,6 +38,9 @@ echo "    Release: $KERNEL_RELEASE"
 # Mandatory config assertions
 grep -Fxq 'CONFIG_KSU=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_KSU=y missing in .config!" >&2; exit 1; }
 grep -Fxq 'CONFIG_RFKILL=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_RFKILL=y missing in .config!" >&2; exit 1; }
+grep -Fxq 'CONFIG_NET_SCH_FQ=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_NET_SCH_FQ=y missing in .config!" >&2; exit 1; }
+grep -Fxq 'CONFIG_NET_SCH_FQ_CODEL=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_NET_SCH_FQ_CODEL=y missing in .config!" >&2; exit 1; }
+grep -Fxq 'CONFIG_NET_SCH_CAKE=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_NET_SCH_CAKE=y missing in .config!" >&2; exit 1; }
 
 # Strictly verify SUSFS is NOT enabled
 if grep -q '^CONFIG_KSU_SUSFS=y' "$DOT_CONFIG"; then
@@ -45,7 +48,7 @@ if grep -q '^CONFIG_KSU_SUSFS=y' "$DOT_CONFIG"; then
   exit 1
 fi
 
-echo "[+] Kernel verification passed (KernelSU-Next enabled, SUSFS absent)."
+echo "[+] Kernel verification passed (KernelSU-Next + FQ/FQ_CODEL/CAKE enabled, SUSFS absent)."
 
 # Optional KPM (KPatch-Next) kernel patching
 if [[ "${KPM_ENABLE:-false}" == "true" ]]; then
@@ -94,9 +97,12 @@ file "$AK3_DIR/tools/busybox" "$AK3_DIR/tools/magiskboot" | grep -q 'ARM aarch64
   exit 1
 }
 
-# Install Image, custom anykernel.sh, and build metadata
+# Install Image, custom anykernel.sh, optional tuner module, and build metadata
 cp -f "$IMAGE" "$AK3_DIR/Image"
 cp -f "$REPO_ROOT/anykernel3/anykernel.sh" "$AK3_DIR/anykernel.sh"
+if [[ -f "$DIST_DIR/NezhaTuner-SM8850-KSU.zip" ]]; then
+  cp -f "$DIST_DIR/NezhaTuner-SM8850-KSU.zip" "$AK3_DIR/nezha_tuner.zip"
+fi
 
 BUILD_TIME="$(TZ='Asia/Taipei' date +'%Y-%m-%d %H:%M:%S %Z')"
 KSU_TAG_STR="${KSU_TAG:-unknown}"
@@ -115,7 +121,9 @@ Features:
   - LZ4 1.10.0 + ZSTD 1.5.7: ${LZ4_ZSTD_ENABLE:-true}
   - Baseband-guard (BBG): ${BBG_ENABLE:-true}
   - Advanced Netfilter/IPSet/IPv6 NAT: ${BETTER_NET:-true}
+  - Queue Disciplines: fq_codel (default), fq (BBR gaming pacing), cake
   - Default TCP Congestion Control: $( [[ "${BBR_DEFAULT:-false}" == "true" ]] && echo "bbr" || echo "cubic (bbr/brutal available)" )
+  - Adaptive Dual-Mode Tuner (Daily Power-Save / Game Mode): bundled (NezhaTuner-SM8850-KSU.zip)
   - KPM (KPatch-Next): ${KPM_ENABLE:-false}
   - SUSFS: disabled (explicitly excluded)
 Build Time: $BUILD_TIME
@@ -147,7 +155,11 @@ cp -f "$DOT_CONFIG" "$DIST_DIR/kernel.config"
 cp -f "$AK3_DIR/BUILD_INFO.txt" "$DIST_DIR/BUILD_INFO.txt"
 
 pushd "$DIST_DIR" >/dev/null
-sha256sum "$ZIP_NAME" Image kernel.config > SHA256SUMS
+if [[ -f "NezhaTuner-SM8850-KSU.zip" ]]; then
+  sha256sum "$ZIP_NAME" NezhaTuner-SM8850-KSU.zip Image kernel.config > SHA256SUMS
+else
+  sha256sum "$ZIP_NAME" Image kernel.config > SHA256SUMS
+fi
 popd >/dev/null
 
 echo "[+] Packaged AnyKernel3 zip: $ZIP_PATH"

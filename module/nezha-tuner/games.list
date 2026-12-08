@@ -1,0 +1,61 @@
+# Xiaomi 17 Ultra (nezha) Adaptive Tuner - Game Package List
+# 一行一個套件名稱（支援前綴或精確比對），可隨時手動編輯：
+# /data/adb/nezha_tuner/games.list
+# 除了此清單外，系統也會自動偵測 HyperOS 遊戲加速 (Game Turbo / Joyose) 狀態。
+
+# HoYoverse / 開放世界動作遊戲
+com.miHoYo.GenshinImpact
+com.miHoYo.Yuanshen
+com.HoYoverse.hkrpgoversea
+com.miHoYo.hkrpg
+com.HoYoverse.Nap
+com.miHoYo.Nap
+com.kurogame.wutheringwaves.global
+com.kurogame.mingchao
+
+# MOBA / 競技
+com.garena.game.kgtw
+com.garena.game.kgvn
+com.garena.game.kgth
+com.tencent.tmgp.sgame
+com.levelinfinite.sgameGlobal
+com.riotgames.league.wildrift
+com.riotgames.league.wildrifttw
+com.tencent.lolm
+com.mobile.legends
+
+# FPS / 射擊 / 吃雞
+com.tencent.ig
+com.rekoo.pubgm
+com.pubg.krmobile
+com.tencent.tmgp.pubgmhd
+com.garena.game.codm
+com.activision.callofduty.shooter
+com.tencent.tmgp.cod
+com.garena.game.df
+com.tencent.tmgp.dfm
+com.dts.freefireth
+com.dts.freefiremax
+com.supercell.brawlstars
+com.netease.l22
+com.netease.newspike
+com.proximabeta.mf.uamo
+com.ea.gp.apexlegendsmobilefps
+
+# 熱門手遊 / 賽車 / 動作 / 音遊
+com.netease.naraka
+com.gameloft.android.ANMP.GloftA9HM
+com.mojang.minecraftpe
+com.roblox.client
+com.YoStarEN.Arknights
+com.hypergryph.arknights
+com.gryphline.endfield.gp
+com.nexon.bluearchive
+com.proximabeta.nikke
+com.gamamobi.nikke
+com.sega.pjsekai
+com.hermes.pjsk.tw
+com.kurogame.punishing.grayraven.en
+com.kurogame.haru.hero
+com.tencent.tmgp.speedmobile
+com.garena.game.fctw
