@@ -1,0 +1,67 @@
+# Xiaomi 17 Ultra (nezha) Adaptive Tuner - Taiwan Popular Daily Apps (tw_eco)
+# 一行一個套件名稱，可隨時手動編輯：
+# /data/adb/nezha_tuner/tw_apps.list
+#
+# 針對台灣高頻日常 App（通訊、社群、論壇、電商、外送、交通、行動支付、銀行）：
+# 壓制 WebView/廣告/滑動時無謂喚醒 2 顆 Prime 超大核（uclamp.max=75、updownmigrate 97 88、
+# 短促 input_boost_ms=25），維持 120Hz 滑動流暢且不延遲 LINE / 銀行推播通知，顯著降低發熱與耗電。
+
+# 通訊與社群
+jp.naver.line.android
+com.instagram.barcelona
+com.instagram.android
+com.facebook.katana
+com.facebook.orca
+com.twitter.android
+com.discord
+org.telegram.messenger
+org.telegram.messenger.web
+com.whatsapp
+com.reddit.frontpage
+
+# 台灣論壇與新聞
+com.sparkslab.dcardreader
+mong.moptt
+com.joshua.jptt
+com.ihad.ptt
+com.beptt.android
+tw.com.gamer.android.activecenter
+com.ettoday.news
+tw.com.udn.android.udnnews
+
+# 台灣電商與網購（高耗電 WebView / 直播動畫大戶）
+com.shopee.tw
+com.momo.shop.appv2.android
+com.PChome.Shopping
+com.ruten.mobile.app
+com.coupang.mobile.tw
+com.pchome.ec.m
+com.yahoo.mobile.client.android.ecshopping
+
+# 外送、交通與生活
+com.global.foodpanda.android
+com.ubercab.eats
+com.ubercab
+com.thsrc.texpress
+tw.gov.tra.twtraffic
+com.taipeibus
+com.twbus
+com.google.android.apps.maps
+tw.net.pic.m.openpoint
+com.family.android
+com.pxmart.android
+com.cht.mycht
+
+# 行動支付與台灣常用銀行
+com.jkos.app
+com.linepaycorp.talaria
+com.pxpayplus.app
+com.easycard.wallet
+tw.com.fisc.taiwanpay
+com.cathaybk.mymobibank.android
+com.ctbc.ebank
+com.taishinbank.richart
+com.esunbank.ebank
+com.fubon.mbank
+com.sinopac.dawho
+tw.gov.post.epost

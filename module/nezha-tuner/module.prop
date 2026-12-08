@@ -1,6 +1,6 @@
 id=nezha_tuner
-name=Nezha SM8850 Adaptive Tuner
-version=v1.1.0
-versionCode=110
+name=Nezha SM8850 Adaptive Tuner (TW/CHT)
+version=v1.2.0
+versionCode=120
 author=wen2297
-description=Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) 智慧三模式調教（KernelSU 配套）：影音極致省電、日常滑App流暢省電、遊戲模式高採樣率/跟手性/WALT/UClamp/ADIOS/BBR+FQ即時佇列替換。
+description=Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) 台灣與中華電信專屬四模式智慧調教（官方 KernelSU 配套）：TEO 深睡、台灣影音省電、LINE/蝦皮/社群/銀行 tw_eco 省電、中華 5G/HiNet 網路優化、遊戲高採樣低延遲。

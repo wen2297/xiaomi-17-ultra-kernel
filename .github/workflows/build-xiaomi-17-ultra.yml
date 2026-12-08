@@ -301,7 +301,7 @@ jobs:
           TUNER_ZIP="$GITHUB_WORKSPACE/dist/NezhaTuner-SM8850-KSU.zip"
 
           cat > "$GITHUB_WORKSPACE/dist/RELEASE_NOTES.md" <<EOF
-          ## Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) Official KernelSU + Adaptive Tuner v1.1.0
+          ## Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) Official KernelSU + TW/CHT Adaptive Tuner v1.2.0
 
           - **Kernel Release**: \`${{ steps.package.outputs.kernel_release }}\`
           - **Base GKI Branch**: \`${{ inputs.kernel_branch }}\` (Android 16 / 6.12 GKI)
@@ -309,26 +309,25 @@ jobs:
           - **Root Solution**: 官方 **KernelSU** (\`tiann/KernelSU\`) \`${{ steps.ksu.outputs.ksu_tag }}\` (version \`${{ steps.ksu.outputs.ksu_version }}\`) — **不含 SUSFS**
           - **AnyKernel3**: Boot-only 安全刷入，內建 **ARM64-v8a** \`busybox\` / \`magiskboot\` / \`magiskpolicy\`（相容 SM8850 純 64 位元架構）
 
-          ### 智慧三模式調教 v1.1.0（\`NezhaTuner-SM8850-KSU.zip\`）
-          - **零 JVM 輪詢省電守護程式**：移除輪詢 \`settings get\` 帶來的 JVM 喚醒開銷，改用零開銷 \`getprop\` + 輕量 \`topResumedActivity\` + 2 次防誤觸遲滯（拉通知欄/遊戲工具箱不退出遊戲模式）。
-          - **影音極致省電模式（\`video\`）**：看 YouTube / Bilibili / Netflix / 動畫瘋 / 抖音 / 本地播放器時，自動關閉 \`input_boost_ms=0\`、限制 \`cpu0 min_cpus=2\` / \`cpu6 min_cpus=0\`、\`top-app uclamp.max=65\`、\`updownmigrate 98 90\`。
-          - **日常流暢省電模式（\`daily\`）**：滑社群/瀏覽器維持 \`input_boost_ms=40\` 與 120Hz 流暢跟手，2 顆 Prime 超大核完全休眠、\`CUBIC + 即時 tc fq_codel\`、Wi-Fi 省電開啟、ADIOS \`20ms\` 省電批次。
-          - **遊戲極致模式（\`game\`）**：
-            - **硬體高採樣率與極致跟手性**：\`nezha_touchctl\` 動態查詢 SM8850 \`/dev/xiaomi-touch\` 硬體最大值並啟用 \`MODE_GAME_MODE (0)\` + \`MODE_ACTIVE_MODE (202)\` + \`TOUCH_ACTIVE_MODE (1)\` + \`REPORT_RATE\` / \`UP_THRESHOLD\` / \`AIM_SENSITIVITY\` / \`TAP_STABILITY\`（支援在 KernelSU Manager 點擊 Action 查看即時硬體觸控暫存器數值！），同步開啟 \`kgsl-3d0/touch_wake=1\` 與 \`input_boost_ms=120\`。
-            - **幀率與排程穩定**：2+6 全核待命、\`top-app uclamp.min=20\` + \`latency_sensitive=1\`（同時支援 \`/dev/cpuctl\` 與 cgroup v2 \`/sys/fs/cgroup\`）、WALT \`sched_boost=1\` / \`sched_low_latency=1\` / \`updownmigrate 65 50\`、ADIOS \`8ms/1ms\`。
-            - **即時網路低延遲切換**：不只寫 \`default_qdisc\`，同步對已連線的 \`wlan0\` / \`rmnet_data*\` 執行 \`tc qdisc replace ... root fq\` 讓 **BBR + FQ** 立即生效，搭配 \`tcp_notsent_lowat=16384\`、\`tcp_low_latency=1\`、\`tcp_ecn=0\` 與雙重 Wi-Fi 低延遲（\`iw\` + \`wpa_cli SETPOWERMODE 0\`）。
+          ### 中華電信（5G / 4G / HiNet 光世代）專屬網路優化
+          - **修正台灣伺服器 ECN 卡頓**：非遊戲模式採用被動 ECN（\`tcp_ecn=2\`），避免台灣銀行、政府網站、電商 CDN 或 HiNet/中華路由丟棄主動 ECN SYN；遊戲模式為 \`tcp_ecn=0\`。
+          - **HiNet PPPoE (MTU 1492) & 中華 5G 464XLAT/CLAT 防黑洞**：啟用 \`tcp_mtu_probing=1\` + \`ip_no_pmtu_disc=0\`。
+          - **中華 5G ↔ HiNet Wi-Fi 雙棧秒切換**：啟用 IPv6 \`optimistic_dad=1\` / \`use_optimistic=1\`，消除切換網路時 IPv6 DAD 等待延遲。
+          - **捷運 / 高鐵 / 電梯訊號波動不掉速**：啟用 \`tcp_frto=2\`（Forward RTO-Recovery）+ RACK-TLP（\`tcp_recovery=1\` / \`tcp_early_retrans=3\`）。
+          - **中華 5G 數據機省電與高速緩衝**：\`tcp_keepalive_time=600\`、\`tcp_fin_timeout=15\`、\`tcp_tw_reuse=1\`、日常/影音開啟 \`tcp_autocorking=1\` 與 8MB 接收視窗（輕鬆跑滿中華 5G 1Gbps / HiNet 光世代）；遊戲模式關閉 \`tcp_autocorking=0\` 並即時對 \`wlan0\` / \`rmnet_data*\` 執行 \`tc qdisc replace ... root fq\` + **BBR** + \`tcp_notsent_lowat=16384\` + Wi-Fi 低延遲。
 
-          ### 內核整合特性
-          - **小米 SM8850 相容性**：DRM clone validation 修正、DMV vendor hooks 檢查、內建 \`CONFIG_RFKILL=y\`、\`CONFIG_LRU_GEN_ENABLED=y\`
-          - **網路佇列排程器**：內建 \`fq_codel\`（預設）、\`fq\`（BBR 即時節流）、\`cake\`
-          - **效能 / 省電 / 進階**：ADIOS（\`${{ inputs.adios_enable }}\`）、LZ4 1.10.0 + ZSTD 1.5.7（\`${{ inputs.lz4_zstd_enable }}\`）、Re-Kernel + Netlink（\`${{ inputs.rekernel_enable }}\`）、Baseband-guard（\`${{ inputs.baseband_guard }}\`）、Mountify、Netfilter/IPSet/IPv6 NAT + VINTF 隱藏補丁（\`${{ inputs.better_net }}\`）、CVE-2026-43499 修復
+          ### 台灣常用 App 四模式智慧省電（\`NezhaTuner-SM8850-KSU.zip\` v1.2.0）
+          - **TEO 深睡調度 + Wakelock GC**：內核啟用 \`CONFIG_PM_WAKELOCKS_GC=y\` 並切換 \`cpuidle\` 至 \`teo\`，待機與影音更省電。
+          - **台灣影音極致省電（\`video\`）**：涵蓋 YouTube / ReVanced、**Hami Video**、**MOD**、**巴哈姆特動畫瘋**、**LINE TV**、**MyVideo**、**friDay 影音**、**KKTV**、**愛爾達**、**四季線上**、**LiTV**、Netflix、Disney+、Twitch 等，關閉 \`input_boost_ms=0\`、\`cpu0=2\`、\`cpu6=0\`、\`top-app uclamp.max=65\`。
+          - **台灣高頻日常 App 省電（\`tw_eco\`）**：涵蓋 **LINE**、**Threads**、**IG**、**FB**、**Dcard**、**Mo/J/Pi/BePTT**、**巴哈姆特**、**蝦皮**、**momo**、**PChome**、**酷澎**、**foodpanda**、**Uber Eats**、**高鐵 T-EX**、**OPENPOINT/全家/全聯**、**街口/LINE Pay/全支付/悠遊付**與台灣主流銀行；壓制 WebView/廣告無謂喚醒 Prime 超大核（\`cpu6=0\`、\`updownmigrate 97 88\`、\`uclamp.max=75\`、\`input_boost_ms=25\`），維持 120Hz 流暢且**完全不延遲 LINE/銀行推播**。
+          - **日常平衡（\`daily\`）** 與 **遊戲極致模式（\`game\`）**：涵蓋傳說對決、神魔之塔、怪物彈珠、原神、崩鐵、絕區零、鳴潮、PUBG、CODM、三角洲行動等，自動鎖定 SM8850 原生高觸控採樣率與跟手性。
 
           ### SHA256 校驗
           \`\`\`text
           $(cat "$GITHUB_WORKSPACE/dist/SHA256SUMS")
           \`\`\`
 
-          > **切換官方 KernelSU 提醒**：本版本使用官方 **KernelSU (`tiann/KernelSU`)**，請搭配安裝官方 **KernelSU Manager** APP（與 KernelSU-Next Manager 簽章不同，請先確認使用官方版 Manager）。
+          > **提醒**：本版本使用官方 **KernelSU (`tiann/KernelSU`)**，請搭配官方 **KernelSU Manager**；點擊模組的 **Action** 按鈕可一鍵循環 \`auto → game → tw_eco → daily → video\` 並檢視即時觸控與網路狀態。
           EOF
 
           gh release create "$TAG" \
@@ -336,5 +335,5 @@ jobs:
             "$TUNER_ZIP" \
             "$GITHUB_WORKSPACE/dist/SHA256SUMS" \
             "$GITHUB_WORKSPACE/dist/BUILD_INFO.txt" \
-            --title "Xiaomi 17 Ultra (nezha) ${{ steps.package.outputs.kernel_release }} | Official KSU ${{ steps.ksu.outputs.ksu_tag }} + Tuner v1.1.0" \
+            --title "Xiaomi 17 Ultra (nezha) ${{ steps.package.outputs.kernel_release }} | Official KSU ${{ steps.ksu.outputs.ksu_tag }} + TW/CHT Tuner v1.2.0" \
             --notes-file "$GITHUB_WORKSPACE/dist/RELEASE_NOTES.md"

@@ -35,19 +35,19 @@
 
 ### 3. 效能、省電與網路核心配置（單一來源 `configs/nezha_perf_power.fragment`）
 - **效能**：ADIOS I/O 排程器、LZ4 1.10.0 + ZSTD 1.5.7、MGLRU (`CONFIG_LRU_GEN_ENABLED=y`)、Clang 19 `-O2`。
-- **省電**：Re-Kernel + Netlink、`CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y`、預設 `CUBIC` 擁塞控制。
+- **省電**：Re-Kernel + Netlink、`CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y`、`CONFIG_PM_WAKELOCKS_GC=y`（長開機 wakelock 自動回收）、`teo` cpuidle 深睡調度、預設 `CUBIC` 擁塞控制。
 - **進階**：低延遲佇列 `fq_codel`（預設）/ `fq` / `cake`、Baseband-guard (`CONFIG_BBG=y`)、Mountify (`TMPFS_XATTR` / `TMPFS_POSIX_ACL`)、Netfilter/IPSet/IPv6 NAT + VINTF 隱藏補丁、CVE-2026-43499 修復。
 
-### 4. 智慧三模式調教模組（`NezhaTuner-SM8850-KSU.zip` v1.1.0）
+### 4. 台灣與中華電信專屬四模式調教模組（`NezhaTuner-SM8850-KSU.zip` v1.2.0）
 隨 AnyKernel3 自動打包（亦可於 Release 單獨在官方 KernelSU Manager 刷入）：
-- **零 JVM 輪詢守護程式**：使用零開銷 `getprop` + 輕量 `topResumedActivity` 與 2 次防誤觸遲滯（短暫開啟通知欄或遊戲工具箱不退出遊戲模式）。
-- **影音極致省電模式（`video`）**：偵測 YouTube / Bilibili / Netflix / 動畫瘋 / 抖音 / 本地播放器時，關閉 `input_boost_ms=0`、`cpu0 min_cpus=2`、`cpu6 min_cpus=0`、`top-app uclamp.max=65`、`updownmigrate 98 90`。
-- **日常流暢省電模式（`daily`）**：滑社群與瀏覽器維持 `input_boost_ms=40` 與 120Hz 流暢感，Prime 雙超大核完全休眠、即時 `tc qdisc replace ... fq_codel` + `CUBIC`、Wi-Fi 省電開啟、ADIOS `20ms` 批次省電。
-- **遊戲極致模式（`game`）**：
-  - **高採樣率與極致跟手性**：靜態 ARM64 `nezha_touchctl` 動態查詢 SM8850 `/dev/xiaomi-touch`（`TOUCH_IOC_COMMON_DATA`）最大值並啟用 `MODE_GAME_MODE (0)` + `MODE_ACTIVE_MODE (202)` + `TOUCH_ACTIVE_MODE (1)` + `REPORT_RATE` / `UP_THRESHOLD` / `AIM_SENSITIVITY` / `TAP_STABILITY`，同步開啟 `kgsl-3d0/touch_wake=1` 與 `input_boost_ms=120`。
-  - **幀率穩定**：2+6 全核待命、`top-app uclamp.min=20` + `latency_sensitive=1`（相容 `/dev/cpuctl` 與 cgroup v2 `/sys/fs/cgroup`）、WALT `sched_boost=1` / `sched_low_latency=1` / `updownmigrate 65 50`、ADIOS `8ms/1ms`。
-  - **遊戲網路穩定**：即時對作用中 `wlan0` / `rmnet_data*` 執行 `tc qdisc replace ... root fq` 搭配 **BBR**、`tcp_notsent_lowat=16384`、`tcp_low_latency=1`、`tcp_ecn=0` 並透過 `iw` / `wpa_cli` 關閉 Wi-Fi 節電模式。
-- 在 **KernelSU Manager** 點擊模組 **Action** 按鈕可一鍵在 `auto → game → daily → video` 間切換並檢視即時系統與硬體觸控暫存器狀態。
+- **中華電信（5G / 4G / HiNet 光世代）網路最佳化**：
+  - 被動 ECN（`tcp_ecn=2` 非遊戲 / `0` 遊戲）避免台灣舊伺服器與銀行 SYN 丟包卡頓；`tcp_mtu_probing=1` 解決 HiNet PPPoE (1492) 與中華 5G 464XLAT/CLAT MTU 黑洞；IPv6 `optimistic_dad=1` 讓 5G ↔ Wi-Fi 雙棧切換零等待；`tcp_frto=2` + RACK-TLP 抵抗捷運/高鐵/電梯訊號波動；`tcp_keepalive_time=600` + `tcp_autocorking=1`（遊戲時關閉）降低 5G 數據機 RRC 喚醒耗電。
+- **四模式智慧切換（零 JVM 輪詢 + 防誤觸遲滯）**：
+  - **`video`（台灣影音極致省電）**：YouTube / ReVanced、Hami Video、MOD、巴哈姆特動畫瘋、LINE TV、MyVideo、friDay、KKTV、愛爾達、四季線上、LiTV、Netflix 等；關閉 `input_boost_ms=0`、`cpu0=2`、`cpu6=0`、`top-app uclamp.max=65`。
+  - **`tw_eco`（台灣高頻日常 App 省電）**：LINE、Threads、IG、FB、Dcard、PTT（Mo/J/Pi/Be）、巴哈、蝦皮、momo、PChome、酷澎、foodpanda、Uber Eats、高鐵 T-EX、超商/支付/銀行；壓制 WebView 與廣告無謂喚醒 Prime 超大核（`cpu6=0`、`updownmigrate 97 88`、`uclamp.max=75`、`input_boost_ms=25`），保持 120Hz 絲滑且不延遲推播。
+  - **`daily`（日常平衡）**：一般 App 維持 `input_boost_ms=40` 與 Prime 休眠。
+  - **`game`（遊戲極致模式）**：涵蓋傳說對決、神魔、怪物彈珠、原神、崩鐵、絕區零、鳴潮、PUBG、CODM、三角洲等；動態啟用 SM8850 原生高觸控採樣率與跟手性（`nezha_touchctl`）、`kgsl-3d0/touch_wake=1`、2+6 全核、即時 `tc qdisc replace ... fq` + **BBR** + 關閉 Wi-Fi 節電。
+- 在 **KernelSU Manager** 點擊模組 **Action** 按鈕可一鍵循環 `auto → game → tw_eco → daily → video` 並檢視即時系統、中華電信網路參數與硬體觸控暫存器狀態。
 
 ---
 

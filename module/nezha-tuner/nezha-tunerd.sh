@@ -1,18 +1,28 @@
 #!/system/bin/sh
-# Nezha SM8850 Adaptive 3-Tier Kernel Tuner Daemon v1.1.0
+# Nezha SM8850 Adaptive 4-Tier Kernel Tuner Daemon v1.2.0 (Taiwan & Chunghwa Telecom Edition)
 # Pure POSIX /system/bin/sh (Android mksh compatible, zero JVM spawning in loop)
 #
 # Profiles:
-#   - video: Ultra power-saving for video streaming/playback (no input_boost, Prime sleep, uclamp cap)
-#   - daily: Smooth 120Hz power-saving for social apps, browsing, messaging, and standby
-#   - game : High touch sampling rate + 跟手性, SM8850 WALT/UClamp frame pacing,
-#            ADIOS 8ms/1ms I/O, BBR + live tc fq pacing + Wi-Fi low-latency mode
+#   - video : Ultra power-saving for Taiwan/global video streaming & local players
+#   - tw_eco: Power-saving tuned for Taiwan high-frequency apps (LINE/Threads/IG/Shopee/momo/Dcard/PTT/Banks)
+#             while keeping 120Hz smooth scrolling and zero push notification delay
+#   - daily : Balanced smooth power-saving for general apps & standby
+#   - game  : High touch sampling rate + 跟手性, SM8850 WALT/UClamp frame pacing,
+#             ADIOS 8ms/1ms I/O, BBR + live tc fq pacing + Wi-Fi low-latency mode
+#
+# Network baseline optimized for Chunghwa Telecom (中華電信 5G/4G/HiNet 光世代):
+#   - Passive ECN (tcp_ecn=2) in daily/video/tw_eco to avoid Taiwan legacy server SYN stalls; 0 in game
+#   - IPv6 Optimistic DAD for instant CHT 5G <-> HiNet Wi-Fi dual-stack handover
+#   - Path MTU probing for HiNet PPPoE (1492) & CHT 5G 464XLAT/CLAT tunnels
+#   - F-RTO + RACK-TLP for MRT/HSR/elevator wireless latency spikes
+#   - RRC-friendly keepalive + autocorking (off in game) + 8MB CHT 5G/HiNet buffers
 
 MODDIR="${0%/*}"
 CFG_DIR="/data/adb/nezha_tuner"
 MODE_FILE="$CFG_DIR/mode"
 GAMES_FILE="$CFG_DIR/games.list"
 VIDEOS_FILE="$CFG_DIR/videos.list"
+TW_APPS_FILE="$CFG_DIR/tw_apps.list"
 STATUS_FILE="$CFG_DIR/status.log"
 PID_FILE="$CFG_DIR/daemon.pid"
 TOUCHCTL="$MODDIR/bin/nezha_touchctl"
@@ -23,6 +33,7 @@ echo $$ > "$PID_FILE"
 [ -f "$MODE_FILE" ] || echo "auto" > "$MODE_FILE"
 [ -f "$GAMES_FILE" ] || cp -f "$MODDIR/games.list" "$GAMES_FILE" 2>/dev/null
 [ -f "$VIDEOS_FILE" ] || cp -f "$MODDIR/videos.list" "$VIDEOS_FILE" 2>/dev/null
+[ -f "$TW_APPS_FILE" ] || cp -f "$MODDIR/tw_apps.list" "$TW_APPS_FILE" 2>/dev/null
 
 # Safe sysfs/procfs writer
 w() {
@@ -84,9 +95,14 @@ log_status() {
         echo "config_mode=$1"
         echo "active_profile=$2"
         echo "reason=$3"
+        echo "cpuidle_gov=$(cat /sys/devices/system/cpu/cpuidle/current_governor 2>/dev/null || echo n/a)"
         echo "tcp_cong=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo n/a)"
         echo "default_qdisc=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null || echo n/a)"
         echo "wlan0_qdisc=${WLAN_QDISC:-n/a}"
+        echo "tcp_ecn=$(cat /proc/sys/net/ipv4/tcp_ecn 2>/dev/null || echo n/a)"
+        echo "tcp_frto=$(cat /proc/sys/net/ipv4/tcp_frto 2>/dev/null || echo n/a)"
+        echo "tcp_autocorking=$(cat /proc/sys/net/ipv4/tcp_autocorking 2>/dev/null || echo n/a)"
+        echo "ipv6_optimistic_dad=$(cat /proc/sys/net/ipv6/conf/all/optimistic_dad 2>/dev/null || echo n/a)"
         echo "uclamp_topapp_min=$(cat /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || cat /sys/fs/cgroup/top-app/cpu.uclamp.min 2>/dev/null || echo n/a)"
         echo "uclamp_topapp_max=$(cat /dev/cpuctl/top-app/cpu.uclamp.max 2>/dev/null || cat /sys/fs/cgroup/top-app/cpu.uclamp.max 2>/dev/null || echo n/a)"
         echo "input_boost_ms=$(cat /proc/sys/walt/input_boost/input_boost_ms 2>/dev/null || echo n/a)"
@@ -96,8 +112,14 @@ log_status() {
     } > "$STATUS_FILE"
 }
 
-# One-time boot baseline tuning
+# One-time boot baseline tuning (SM8850 + Chunghwa Telecom 5G/4G/HiNet)
 apply_common_baseline() {
+    # Switch cpuidle governor to TEO (Timer Events Oriented) for superior deep C-state efficiency
+    if grep -qw 'teo' /sys/devices/system/cpu/cpuidle/available_governors 2>/dev/null; then
+        w /sys/devices/system/cpu/cpuidle/current_governor teo
+    fi
+
+    # Reduce kernel debug & scheduling stats overhead
     w /proc/sys/kernel/sched_schedstats 0
     w /proc/sys/kernel/printk_devkmsg off
     w /sys/kernel/tracing/tracing_on 0
@@ -113,16 +135,41 @@ apply_common_baseline() {
         w "$blk/queue/add_random" 0
     done
 
-    # Core TCP optimizations safe across all modes
+    # Chunghwa Telecom (中華電信 5G/4G/HiNet 光世代) Network Baseline
+    # 1. HiNet PPPoE (1492) & CHT 5G 464XLAT/CLAT Path MTU discovery safety
+    w /proc/sys/net/ipv4/ip_no_pmtu_disc 0
+    w /proc/sys/net/ipv4/tcp_mtu_probing 1
+
+    # 2. Instant IPv6 handover between CHT 5G and HiNet Wi-Fi (Optimistic DAD)
+    w /proc/sys/net/ipv6/conf/all/optimistic_dad 1
+    w /proc/sys/net/ipv6/conf/default/optimistic_dad 1
+    w /proc/sys/net/ipv6/conf/all/use_optimistic 1
+    w /proc/sys/net/ipv6/conf/default/use_optimistic 1
+
+    # 3. Wireless handover & MRT/HSR/elevator latency spike resilience (F-RTO + RACK-TLP)
+    w /proc/sys/net/ipv4/tcp_frto 2
+    w /proc/sys/net/ipv4/tcp_recovery 1
+    w /proc/sys/net/ipv4/tcp_early_retrans 3
     w /proc/sys/net/ipv4/tcp_fastopen 3
     w /proc/sys/net/ipv4/tcp_sack 1
+    w /proc/sys/net/ipv4/tcp_dsack 1
     w /proc/sys/net/ipv4/tcp_timestamps 1
     w /proc/sys/net/ipv4/tcp_window_scaling 1
     w /proc/sys/net/ipv4/tcp_slow_start_after_idle 0
-    w /proc/sys/net/ipv4/tcp_mtu_probing 1
+
+    # 4. CHT 5G RRC modem power-saving & fast short-connection reuse (LINE/Shopee/momo/PTT)
+    w /proc/sys/net/ipv4/tcp_keepalive_time 600
+    w /proc/sys/net/ipv4/tcp_keepalive_intvl 60
+    w /proc/sys/net/ipv4/tcp_keepalive_probes 5
+    w /proc/sys/net/ipv4/tcp_fin_timeout 15
+    w /proc/sys/net/ipv4/tcp_tw_reuse 1
+
+    # 5. Buffer ceilings calibrated for CHT 5G (1Gbps+) & HiNet 光世代 (300M-2G)
+    w /proc/sys/net/core/rmem_max 8388608
+    w /proc/sys/net/core/wmem_max 8388608
 }
 
-# Common power-saving network, I/O, GPU & touch baseline shared by daily & video
+# Common power-saving network, I/O, GPU & touch baseline shared by video / tw_eco / daily
 apply_powersave_base() {
     w /sys/module/workqueue/parameters/power_efficient Y
     w /sys/class/kgsl/kgsl-3d0/touch_wake 0
@@ -142,22 +189,25 @@ apply_powersave_base() {
         fi
     done
 
+    # CHT Daily/Video network: CUBIC + live fq_codel + passive ECN (2) + autocorking (saves 5G wakeups)
     apply_live_qdisc fq_codel
     w /proc/sys/net/ipv4/tcp_congestion_control cubic
     w /proc/sys/net/ipv4/tcp_low_latency 0
+    w /proc/sys/net/ipv4/tcp_autocorking 1
     w /proc/sys/net/ipv4/tcp_notsent_lowat 131072
-    w /proc/sys/net/ipv4/tcp_ecn 1
+    w /proc/sys/net/ipv4/tcp_ecn 2
     w /proc/sys/net/core/netdev_budget 300
+    w /proc/sys/net/ipv4/tcp_rmem "4096 131072 8388608"
+    w /proc/sys/net/ipv4/tcp_wmem "4096 65536 4194304"
     set_wifi_powersave on
 
     [ -x "$TOUCHCTL" ] && "$TOUCHCTL" daily >/dev/null 2>&1 || true
 }
 
-# Profile 1: Video Ultra Power-Saving (YouTube / Bilibili / Netflix / Local Video)
+# Profile 1: Video Ultra Power-Saving (YouTube / Hami Video / 動畫瘋 / LINE TV / Netflix / Local)
 apply_video_profile() {
     apply_powersave_base
 
-    # Keep Prime cores completely asleep & minimize active perf cores for HW video decode
     w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 2
     w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 0
     w /proc/sys/walt/sched_boost 0
@@ -166,7 +216,6 @@ apply_video_profile() {
     w /proc/sys/walt/sched_idle_enough 40
     w /proc/sys/walt/sched_min_task_util_for_boost 65
     w /proc/sys/walt/sched_min_task_util_for_colocation 40
-    # Disable input boost during video playback so seekbar/volume taps don't spike clocks
     w /proc/sys/walt/input_boost/input_boost_ms 0
 
     w /proc/sys/walt/cluster0/sched_topapp_updownmigrate "98 90"
@@ -184,7 +233,6 @@ apply_video_profile() {
     w /sys/devices/system/cpu/cpufreq/policy6/walt/hispeed_load 95
     w /sys/devices/system/cpu/cpufreq/policy6/walt/pl 0
 
-    # Gentle uclamp ceiling: HW video decoder runs effortlessly while UI animations don't waste power
     w_uclamp top-app cpu.uclamp.min 0
     w_uclamp top-app cpu.uclamp.max 65
     w_uclamp top-app cpu.uclamp.latency_sensitive 0
@@ -193,7 +241,45 @@ apply_video_profile() {
     w_uclamp system-background cpu.uclamp.max 25
 }
 
-# Profile 2: Daily Smooth Power-Saving (Social Apps / Web / Messaging / Standby)
+# Profile 2: Taiwan High-Frequency Daily Apps Eco (LINE / Threads / IG / Shopee / momo / Dcard / PTT / Banks)
+# Smooth 120Hz scrolling on 6 Oryon cores while preventing WebView/Ad spikes on 2 Prime cores
+apply_tw_eco_profile() {
+    apply_powersave_base
+
+    w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 3
+    w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 0
+    w /proc/sys/walt/sched_boost 0
+    w /proc/sys/walt/sched_low_latency 0
+    w /proc/sys/walt/sched_conservative_pl 1
+    w /proc/sys/walt/sched_idle_enough 38
+    w /proc/sys/walt/sched_min_task_util_for_boost 60
+    w /proc/sys/walt/sched_min_task_util_for_colocation 38
+    w /proc/sys/walt/input_boost/input_boost_ms 25
+
+    w /proc/sys/walt/cluster0/sched_topapp_updownmigrate "97 88"
+    w /proc/sys/walt/cluster0/sched_foreground_updownmigrate "97 88"
+    w /proc/sys/walt/cluster0/sched_background_updownmigrate "99 92"
+
+    w /sys/devices/system/cpu/cpufreq/policy0/walt/up_rate_limit_us 1500
+    w /sys/devices/system/cpu/cpufreq/policy0/walt/down_rate_limit_us 4500
+    w /sys/devices/system/cpu/cpufreq/policy0/walt/hispeed_load 90
+    w /sys/devices/system/cpu/cpufreq/policy0/walt/hispeed_freq 1152000
+    w /sys/devices/system/cpu/cpufreq/policy0/walt/pl 0
+
+    w /sys/devices/system/cpu/cpufreq/policy6/walt/up_rate_limit_us 3000
+    w /sys/devices/system/cpu/cpufreq/policy6/walt/down_rate_limit_us 4000
+    w /sys/devices/system/cpu/cpufreq/policy6/walt/hispeed_load 94
+    w /sys/devices/system/cpu/cpufreq/policy6/walt/pl 0
+
+    w_uclamp top-app cpu.uclamp.min 0
+    w_uclamp top-app cpu.uclamp.max 75
+    w_uclamp top-app cpu.uclamp.latency_sensitive 0
+    w_uclamp foreground cpu.uclamp.min 0
+    w_uclamp background cpu.uclamp.max 25
+    w_uclamp system-background cpu.uclamp.max 25
+}
+
+# Profile 3: Daily Smooth Power-Saving (General Apps & Standby)
 apply_daily_profile() {
     apply_powersave_base
 
@@ -230,7 +316,7 @@ apply_daily_profile() {
     w_uclamp system-background cpu.uclamp.max 35
 }
 
-# Profile 3: Game Mode (High Touch Sampling Rate + 跟手性 + Low-Jitter Network)
+# Profile 4: Game Mode (High Touch Sampling Rate + 跟手性 + CHT Low-Jitter Gaming Network)
 apply_game_profile() {
     # 1. Hardware Touch Sampling Rate & 跟手性 (via SM8850 /dev/xiaomi-touch ioctl)
     [ -x "$TOUCHCTL" ] && "$TOUCHCTL" game >/dev/null 2>&1 || true
@@ -284,16 +370,17 @@ apply_game_profile() {
         fi
     done
 
-    # 5. Network Stability & Anti-Jitter (BBR + live tc fq pacing + 16KB anti-bufferbloat)
+    # 5. CHT Gaming Network: BBR + live fq + zero autocorking + 16KB anti-bufferbloat + Wi-Fi active
     apply_live_qdisc fq
     w /proc/sys/net/ipv4/tcp_congestion_control bbr
     w /proc/sys/net/ipv4/tcp_low_latency 1
+    w /proc/sys/net/ipv4/tcp_autocorking 0
     w /proc/sys/net/ipv4/tcp_notsent_lowat 16384
     w /proc/sys/net/ipv4/tcp_ecn 0
     w /proc/sys/net/core/netdev_budget 600
     w /proc/sys/net/core/netdev_max_backlog 4096
     w /proc/sys/net/ipv4/tcp_rmem "4096 131072 6291456"
-    w /proc/sys/net/ipv4/tcp_wmem "4096 131072 6291456"
+    w /proc/sys/net/ipv4/tcp_wmem "4096 65536 4194304"
     set_wifi_powersave off
 }
 
@@ -310,7 +397,6 @@ is_screen_on() {
     dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake'
 }
 
-# Lightweight top resumed package extraction (ignores transient notification shade / overlays)
 get_foreground_pkg() {
     pkg="$(dumpsys activity activities 2>/dev/null \
         | grep -m 1 'topResumedActivity' \
@@ -339,7 +425,7 @@ pkg_in_list() {
 }
 
 detect_auto_profile() {
-    # 1. Zero-overhead HyperOS / vendor game mode property check (no JVM spawn)
+    # 1. Zero-overhead HyperOS / vendor game mode property check
     if [ "$(getprop vendor.touch.game_mode 2>/dev/null)" = "1" ] || \
        [ "$(getprop persist.sys.miui.game.mode 2>/dev/null)" = "1" ] || \
        [ "$(getprop sys.perf.game_mode 2>/dev/null)" = "1" ] || \
@@ -359,6 +445,12 @@ detect_auto_profile() {
     if pkg_in_list "$FG_PKG" "$VIDEOS_FILE"; then
         AUTO_PROFILE="video"
         AUTO_REASON="video_pkg:$FG_PKG"
+        return 0
+    fi
+
+    if pkg_in_list "$FG_PKG" "$TW_APPS_FILE"; then
+        AUTO_PROFILE="tw_eco"
+        AUTO_REASON="tw_app:$FG_PKG"
         return 0
     fi
 
@@ -404,6 +496,11 @@ while true; do
             REASON="manual_game"
             GAME_EXIT_STREAK=0
             ;;
+        tw_eco)
+            TARGET_PROFILE="tw_eco"
+            REASON="manual_tw_eco"
+            GAME_EXIT_STREAK=0
+            ;;
         video)
             TARGET_PROFILE="video"
             REASON="manual_video"
@@ -419,8 +516,6 @@ while true; do
             detect_auto_profile
             TARGET_PROFILE="$AUTO_PROFILE"
             REASON="$AUTO_REASON"
-            # Hysteresis: require 2 consecutive non-game ticks before leaving Game Mode
-            # so brief floating chat / Game Turbo sidebar checks don't drop touch rate
             if [ "$CURRENT_PROFILE" = "game" ] && [ "$TARGET_PROFILE" != "game" ]; then
                 GAME_EXIT_STREAK=$((GAME_EXIT_STREAK + 1))
                 if [ "$GAME_EXIT_STREAK" -lt 2 ]; then
@@ -435,14 +530,14 @@ while true; do
 
     if [ "$TARGET_PROFILE" != "$CURRENT_PROFILE" ]; then
         case "$TARGET_PROFILE" in
-            game)  apply_game_profile ;;
-            video) apply_video_profile ;;
-            *)     apply_daily_profile ;;
+            game)   apply_game_profile ;;
+            video)  apply_video_profile ;;
+            tw_eco) apply_tw_eco_profile ;;
+            *)      apply_daily_profile ;;
         esac
         CURRENT_PROFILE="$TARGET_PROFILE"
         log_status "$CFG_MODE" "$CURRENT_PROFILE" "$REASON"
     elif [ "$SCREEN_WOKE" = "1" ] && [ "$CURRENT_PROFILE" = "game" ]; then
-        # Xiaomi touch IC resets registers on panel suspend; re-apply on wake
         [ -x "$TOUCHCTL" ] && "$TOUCHCTL" game >/dev/null 2>&1 || true
     fi
 

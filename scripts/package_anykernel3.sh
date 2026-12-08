@@ -42,6 +42,7 @@ grep -Fxq 'CONFIG_NET_SCH_FQ=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_NET_SCH_
 grep -Fxq 'CONFIG_NET_SCH_FQ_CODEL=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_NET_SCH_FQ_CODEL=y missing in .config!" >&2; exit 1; }
 grep -Fxq 'CONFIG_NET_SCH_CAKE=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_NET_SCH_CAKE=y missing in .config!" >&2; exit 1; }
 grep -Fxq 'CONFIG_LRU_GEN_ENABLED=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_LRU_GEN_ENABLED=y missing in .config!" >&2; exit 1; }
+grep -Fxq 'CONFIG_PM_WAKELOCKS_GC=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_PM_WAKELOCKS_GC=y missing in .config!" >&2; exit 1; }
 
 # Strictly verify SUSFS is NOT enabled
 if grep -q '^CONFIG_KSU_SUSFS=y' "$DOT_CONFIG"; then
@@ -49,7 +50,7 @@ if grep -q '^CONFIG_KSU_SUSFS=y' "$DOT_CONFIG"; then
   exit 1
 fi
 
-echo "[+] Kernel verification passed (Official KernelSU + MGLRU + FQ/FQ_CODEL/CAKE enabled, SUSFS absent)."
+echo "[+] Kernel verification passed (Official KernelSU + MGLRU + Wakelock GC + FQ/FQ_CODEL/CAKE enabled, SUSFS absent)."
 
 # Optional KPM (KPatch-Next) kernel patching
 if [[ "${KPM_ENABLE:-false}" == "true" ]]; then
@@ -121,10 +122,11 @@ Features:
   - Re-Kernel + Netlink: ${REKERNEL_ENABLE:-true}
   - LZ4 1.10.0 + ZSTD 1.5.7: ${LZ4_ZSTD_ENABLE:-true}
   - Baseband-guard (BBG): ${BBG_ENABLE:-true}
+  - Wakelock GC + MGLRU + TEO cpuidle: enabled
   - Advanced Netfilter/IPSet/IPv6 NAT: ${BETTER_NET:-true}
   - Queue Disciplines: fq_codel (default), fq (live BBR gaming pacing), cake
   - Default TCP Congestion Control: $( [[ "${BBR_DEFAULT:-false}" == "true" ]] && echo "bbr" || echo "cubic (bbr/brutal available)" )
-  - Adaptive 3-Tier Tuner v1.1.0 (Video / Daily / Game): bundled (NezhaTuner-SM8850-KSU.zip)
+  - Adaptive 4-Tier Tuner v1.2.0 TW/CHT (Video / TW Eco / Daily / Game): bundled (NezhaTuner-SM8850-KSU.zip)
   - KPM (KPatch-Next): ${KPM_ENABLE:-false}
   - SUSFS: disabled (explicitly excluded)
 Build Time: $BUILD_TIME

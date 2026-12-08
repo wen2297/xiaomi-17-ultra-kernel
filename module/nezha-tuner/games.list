@@ -1,5 +1,5 @@
-# Xiaomi 17 Ultra (nezha) Adaptive Tuner - Game Package List
-# 一行一個套件名稱（支援前綴或精確比對），可隨時手動編輯：
+# Xiaomi 17 Ultra (nezha) Adaptive Tuner - Game Package List (Taiwan Edition)
+# 一行一個套件名稱，可隨時手動編輯：
 # /data/adb/nezha_tuner/games.list
 # 除了此清單外，系統也會自動偵測 HyperOS 遊戲加速 (Game Turbo / Joyose) 狀態。
 
@@ -13,7 +13,7 @@ com.miHoYo.Nap
 com.kurogame.wutheringwaves.global
 com.kurogame.mingchao
 
-# MOBA / 競技
+# 台灣熱門 MOBA / 競技
 com.garena.game.kgtw
 com.garena.game.kgvn
 com.garena.game.kgth
@@ -42,7 +42,13 @@ com.netease.newspike
 com.proximabeta.mf.uamo
 com.ea.gp.apexlegendsmobilefps
 
-# 熱門手遊 / 賽車 / 動作 / 音遊
+# 台灣熱門手遊 / MMORPG / 轉珠 / 音遊 / 沙盒
+com.madhead.tos.zh
+jp.co.mixi.monsterstrikeTW
+com.nianticlabs.pokemongo
+com.nexon.maplem.global
+com.ncsoft.lineagew
+com.gamania.lineagem
 com.netease.naraka
 com.gameloft.android.ANMP.GloftA9HM
 com.mojang.minecraftpe
