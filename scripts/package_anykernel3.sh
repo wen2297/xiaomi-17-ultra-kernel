@@ -126,7 +126,7 @@ Features:
   - Advanced Netfilter/IPSet/IPv6 NAT: ${BETTER_NET:-true}
   - Queue Disciplines: fq_codel (default), fq (live BBR gaming pacing), cake
   - Default TCP Congestion Control: $( [[ "${BBR_DEFAULT:-false}" == "true" ]] && echo "bbr" || echo "cubic (bbr/brutal available)" )
-  - Adaptive 4-Tier Tuner v1.2.0 TW/CHT (Video / TW Eco / Daily / Game): bundled (NezhaTuner-SM8850-KSU.zip)
+  - Adaptive 4-Tier Tuner v1.2.1 TW/CHT 4G (Video / TW Eco / Daily / Game): bundled (NezhaTuner-SM8850-KSU.zip)
   - KPM (KPatch-Next): ${KPM_ENABLE:-false}
   - SUSFS: disabled (explicitly excluded)
 Build Time: $BUILD_TIME

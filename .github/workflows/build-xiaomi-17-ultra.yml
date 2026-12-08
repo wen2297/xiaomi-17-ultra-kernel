@@ -87,7 +87,7 @@ jobs:
             unzip zip
           df -h
 
-      - name: Build Nezha SM8850 Adaptive Tuner v1.1.0 (KernelSU module)
+      - name: Build Nezha SM8850 Adaptive Tuner v1.2.1 TW/CHT 4G (KernelSU module)
         run: |
           chmod +x scripts/*.sh
           scripts/build_tuner_module.sh "$GITHUB_WORKSPACE/dist"
@@ -301,7 +301,7 @@ jobs:
           TUNER_ZIP="$GITHUB_WORKSPACE/dist/NezhaTuner-SM8850-KSU.zip"
 
           cat > "$GITHUB_WORKSPACE/dist/RELEASE_NOTES.md" <<EOF
-          ## Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) Official KernelSU + TW/CHT Adaptive Tuner v1.2.0
+          ## Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) Official KernelSU + TW/CHT 4G Adaptive Tuner v1.2.1
 
           - **Kernel Release**: \`${{ steps.package.outputs.kernel_release }}\`
           - **Base GKI Branch**: \`${{ inputs.kernel_branch }}\` (Android 16 / 6.12 GKI)
@@ -309,25 +309,22 @@ jobs:
           - **Root Solution**: 官方 **KernelSU** (\`tiann/KernelSU\`) \`${{ steps.ksu.outputs.ksu_tag }}\` (version \`${{ steps.ksu.outputs.ksu_version }}\`) — **不含 SUSFS**
           - **AnyKernel3**: Boot-only 安全刷入，內建 **ARM64-v8a** \`busybox\` / \`magiskboot\` / \`magiskpolicy\`（相容 SM8850 純 64 位元架構）
 
-          ### 中華電信（5G / 4G / HiNet 光世代）專屬網路優化
-          - **修正台灣伺服器 ECN 卡頓**：非遊戲模式採用被動 ECN（\`tcp_ecn=2\`），避免台灣銀行、政府網站、電商 CDN 或 HiNet/中華路由丟棄主動 ECN SYN；遊戲模式為 \`tcp_ecn=0\`。
-          - **HiNet PPPoE (MTU 1492) & 中華 5G 464XLAT/CLAT 防黑洞**：啟用 \`tcp_mtu_probing=1\` + \`ip_no_pmtu_disc=0\`。
-          - **中華 5G ↔ HiNet Wi-Fi 雙棧秒切換**：啟用 IPv6 \`optimistic_dad=1\` / \`use_optimistic=1\`，消除切換網路時 IPv6 DAD 等待延遲。
-          - **捷運 / 高鐵 / 電梯訊號波動不掉速**：啟用 \`tcp_frto=2\`（Forward RTO-Recovery）+ RACK-TLP（\`tcp_recovery=1\` / \`tcp_early_retrans=3\`）。
-          - **中華 5G 數據機省電與高速緩衝**：\`tcp_keepalive_time=600\`、\`tcp_fin_timeout=15\`、\`tcp_tw_reuse=1\`、日常/影音開啟 \`tcp_autocorking=1\` 與 8MB 接收視窗（輕鬆跑滿中華 5G 1Gbps / HiNet 光世代）；遊戲模式關閉 \`tcp_autocorking=0\` 並即時對 \`wlan0\` / \`rmnet_data*\` 執行 \`tc qdisc replace ... root fq\` + **BBR** + \`tcp_notsent_lowat=16384\` + Wi-Fi 低延遲。
+          ### 中華電信 4G LTE（及 HiNet Wi-Fi）專屬低延遲網路優化
+          - **4G LTE 上行防緩衝膨脹（核心關鍵）**：針對中華 4G 常見 20–150M 下載 / 10–40M 上傳頻寬，將遊戲模式收緊為 \`tcp_wmem max=1MB\`、\`tcp_rmem max=2MB\`、\`tcp_limit_output_bytes=128KB\`（收緊 TSQ 防止 4G \`rmnet_data\` 數據機排隊延遲）、\`tcp_notsent_lowat=16KB\`、\`netdev_max_backlog=2048\`，並即時對 \`rmnet_data*\` 與 \`wlan0\` 套用 \`tc qdisc replace ... root fq\` + **BBR** + \`tcp_autocorking=0\`，消除 3v3/5v5 即時對戰（如全明星街球派對）的紅 Ping 突波。
+          - **日常 4G 省電與相容性**：非遊戲模式採用被動 ECN（\`tcp_ecn=2\`）避免台灣銀行/舊站點 SYN 丟包卡頓；\`tcp_mtu_probing=1\` 相容中華 4G 464XLAT/CLAT 與 HiNet PPPoE (1492)；IPv6 \`optimistic_dad=1\` 讓 4G ↔ Wi-Fi 切換零等待；\`tcp_frto=2\` + RACK-TLP 抵抗 4G 基地台切換/捷運/電梯波動；\`tcp_keepalive_time=600\` + \`tcp_autocorking=1\` 降低 4G RRC 喚醒耗電。
 
-          ### 台灣常用 App 四模式智慧省電（\`NezhaTuner-SM8850-KSU.zip\` v1.2.0）
-          - **TEO 深睡調度 + Wakelock GC**：內核啟用 \`CONFIG_PM_WAKELOCKS_GC=y\` 並切換 \`cpuidle\` 至 \`teo\`，待機與影音更省電。
-          - **台灣影音極致省電（\`video\`）**：涵蓋 YouTube / ReVanced、**Hami Video**、**MOD**、**巴哈姆特動畫瘋**、**LINE TV**、**MyVideo**、**friDay 影音**、**KKTV**、**愛爾達**、**四季線上**、**LiTV**、Netflix、Disney+、Twitch 等，關閉 \`input_boost_ms=0\`、\`cpu0=2\`、\`cpu6=0\`、\`top-app uclamp.max=65\`。
-          - **台灣高頻日常 App 省電（\`tw_eco\`）**：涵蓋 **LINE**、**Threads**、**IG**、**FB**、**Dcard**、**Mo/J/Pi/BePTT**、**巴哈姆特**、**蝦皮**、**momo**、**PChome**、**酷澎**、**foodpanda**、**Uber Eats**、**高鐵 T-EX**、**OPENPOINT/全家/全聯**、**街口/LINE Pay/全支付/悠遊付**與台灣主流銀行；壓制 WebView/廣告無謂喚醒 Prime 超大核（\`cpu6=0\`、\`updownmigrate 97 88\`、\`uclamp.max=75\`、\`input_boost_ms=25\`），維持 120Hz 流暢且**完全不延遲 LINE/銀行推播**。
-          - **日常平衡（\`daily\`）** 與 **遊戲極致模式（\`game\`）**：涵蓋傳說對決、神魔之塔、怪物彈珠、原神、崩鐵、絕區零、鳴潮、PUBG、CODM、三角洲行動等，自動鎖定 SM8850 原生高觸控採樣率與跟手性。
+          ### 台灣常用 App 四模式智慧省電（\`NezhaTuner-SM8850-KSU.zip\` v1.2.1）
+          - **遊戲極致模式（\`game\`）**：已新增 **全明星街球派對**（台港澳 \`com.longe.allstarhmt\` / 國際 \`com.netease.dcd\` / 日服 / 陸服）以及傳說對決、神魔之塔、怪物彈珠、原神、崩鐵、絕區零、鳴潮、PUBG、CODM、三角洲行動等；升級安裝時會**自動合併新增項目**而不覆蓋您原本的自訂清單！
+          - **台灣影音省電（\`video\`）**：YouTube / ReVanced、Hami Video、MOD、動畫瘋、LINE TV、MyVideo、friDay、KKTV、愛爾達、四季線上、LiTV、Netflix 等。
+          - **台灣高頻日常 App 省電（\`tw_eco\`）**：LINE、Threads、IG、FB、Dcard、PTT、巴哈、蝦皮、momo、PChome、酷澎、foodpanda、Uber Eats、高鐵 T-EX、超商/支付/銀行（120Hz 流暢且不延遲推播）。
+          - **TEO 深睡 + Wakelock GC**：內核啟用 \`CONFIG_PM_WAKELOCKS_GC=y\` 與 \`cpuidle=teo\`。
 
           ### SHA256 校驗
           \`\`\`text
           $(cat "$GITHUB_WORKSPACE/dist/SHA256SUMS")
           \`\`\`
 
-          > **提醒**：本版本使用官方 **KernelSU (`tiann/KernelSU`)**，請搭配官方 **KernelSU Manager**；點擊模組的 **Action** 按鈕可一鍵循環 \`auto → game → tw_eco → daily → video\` 並檢視即時觸控與網路狀態。
+          > **升級提醒**：若已刷入上一版官方 KernelSU \`v3.3.1\` 內核，只需直接於官方 **KernelSU Manager** 刷入本次 \`NezhaTuner-SM8850-KSU.zip\` (v1.2.1) 並重開機即可自動同步最新 4G 網路參數與《全明星街球派對》清單，免重刷核心！
           EOF
 
           gh release create "$TAG" \
@@ -335,5 +332,5 @@ jobs:
             "$TUNER_ZIP" \
             "$GITHUB_WORKSPACE/dist/SHA256SUMS" \
             "$GITHUB_WORKSPACE/dist/BUILD_INFO.txt" \
-            --title "Xiaomi 17 Ultra (nezha) ${{ steps.package.outputs.kernel_release }} | Official KSU ${{ steps.ksu.outputs.ksu_tag }} + TW/CHT Tuner v1.2.0" \
+            --title "Xiaomi 17 Ultra (nezha) ${{ steps.package.outputs.kernel_release }} | Official KSU ${{ steps.ksu.outputs.ksu_tag }} + TW/CHT 4G Tuner v1.2.1" \
             --notes-file "$GITHUB_WORKSPACE/dist/RELEASE_NOTES.md"

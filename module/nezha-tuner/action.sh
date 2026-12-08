@@ -20,7 +20,7 @@ esac
 echo "$NEXT" > "$MODE_FILE"
 
 echo "=============================================="
-echo " Nezha SM8850 Adaptive Tuner v1.2.0 (TW/CHT)"
+echo " Nezha SM8850 Adaptive Tuner v1.2.1 (TW/CHT 4G)"
 echo " 模式已切換為: $NEXT"
 echo " 說明: $LABEL"
 echo "=============================================="

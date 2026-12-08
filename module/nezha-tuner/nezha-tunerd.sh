@@ -87,8 +87,18 @@ set_wifi_powersave() {
 log_status() {
     NOW="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo 'unknown')"
     WLAN_QDISC="n/a"
+    RMNET_QDISC="n/a"
     if command -v tc >/dev/null 2>&1; then
         WLAN_QDISC="$(tc qdisc show dev wlan0 2>/dev/null | head -n 1 | awk '{print $2}')"
+        for rmdev in /sys/class/net/rmnet_data*; do
+            [ -d "$rmdev" ] || continue
+            rname="${rmdev##*/}"
+            rstate="$(cat "$rmdev/operstate" 2>/dev/null)"
+            if [ "$rstate" = "up" ] || [ "$rstate" = "unknown" ]; then
+                RMNET_QDISC="${rname}:$(tc qdisc show dev "$rname" 2>/dev/null | head -n 1 | awk '{print $2}')"
+                break
+            fi
+        done
     fi
     {
         echo "updated=$NOW"
@@ -99,6 +109,8 @@ log_status() {
         echo "tcp_cong=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo n/a)"
         echo "default_qdisc=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null || echo n/a)"
         echo "wlan0_qdisc=${WLAN_QDISC:-n/a}"
+        echo "rmnet_4g_qdisc=${RMNET_QDISC:-n/a}"
+        echo "tcp_limit_output_bytes=$(cat /proc/sys/net/ipv4/tcp_limit_output_bytes 2>/dev/null || echo n/a)"
         echo "tcp_ecn=$(cat /proc/sys/net/ipv4/tcp_ecn 2>/dev/null || echo n/a)"
         echo "tcp_frto=$(cat /proc/sys/net/ipv4/tcp_frto 2>/dev/null || echo n/a)"
         echo "tcp_autocorking=$(cat /proc/sys/net/ipv4/tcp_autocorking 2>/dev/null || echo n/a)"
@@ -164,9 +176,10 @@ apply_common_baseline() {
     w /proc/sys/net/ipv4/tcp_fin_timeout 15
     w /proc/sys/net/ipv4/tcp_tw_reuse 1
 
-    # 5. Buffer ceilings calibrated for CHT 5G (1Gbps+) & HiNet 光世代 (300M-2G)
-    w /proc/sys/net/core/rmem_max 8388608
-    w /proc/sys/net/core/wmem_max 8388608
+    # 5. Buffer ceilings calibrated for Chunghwa Telecom 4G LTE (20-150M DL / 10-40M UL)
+    #    Avoids oversized 8MB buffers that cause uplink bufferbloat on 4G LTE!
+    w /proc/sys/net/core/rmem_max 4194304
+    w /proc/sys/net/core/wmem_max 2097152
 }
 
 # Common power-saving network, I/O, GPU & touch baseline shared by video / tw_eco / daily
@@ -189,16 +202,18 @@ apply_powersave_base() {
         fi
     done
 
-    # CHT Daily/Video network: CUBIC + live fq_codel + passive ECN (2) + autocorking (saves 5G wakeups)
+    # CHT 4G LTE Daily/Video network: CUBIC + live fq_codel + passive ECN (2) + autocorking
     apply_live_qdisc fq_codel
     w /proc/sys/net/ipv4/tcp_congestion_control cubic
     w /proc/sys/net/ipv4/tcp_low_latency 0
     w /proc/sys/net/ipv4/tcp_autocorking 1
-    w /proc/sys/net/ipv4/tcp_notsent_lowat 131072
+    w /proc/sys/net/ipv4/tcp_notsent_lowat 65536
+    w /proc/sys/net/ipv4/tcp_limit_output_bytes 262144
     w /proc/sys/net/ipv4/tcp_ecn 2
     w /proc/sys/net/core/netdev_budget 300
-    w /proc/sys/net/ipv4/tcp_rmem "4096 131072 8388608"
-    w /proc/sys/net/ipv4/tcp_wmem "4096 65536 4194304"
+    w /proc/sys/net/core/netdev_max_backlog 2048
+    w /proc/sys/net/ipv4/tcp_rmem "4096 87380 4194304"
+    w /proc/sys/net/ipv4/tcp_wmem "4096 32768 2097152"
     set_wifi_powersave on
 
     [ -x "$TOUCHCTL" ] && "$TOUCHCTL" daily >/dev/null 2>&1 || true
@@ -316,7 +331,7 @@ apply_daily_profile() {
     w_uclamp system-background cpu.uclamp.max 35
 }
 
-# Profile 4: Game Mode (High Touch Sampling Rate + 跟手性 + CHT Low-Jitter Gaming Network)
+# Profile 4: Game Mode (High Touch Sampling Rate + 跟手性 + CHT 4G LTE Anti-Bufferbloat)
 apply_game_profile() {
     # 1. Hardware Touch Sampling Rate & 跟手性 (via SM8850 /dev/xiaomi-touch ioctl)
     [ -x "$TOUCHCTL" ] && "$TOUCHCTL" game >/dev/null 2>&1 || true
@@ -370,17 +385,20 @@ apply_game_profile() {
         fi
     done
 
-    # 5. CHT Gaming Network: BBR + live fq + zero autocorking + 16KB anti-bufferbloat + Wi-Fi active
+    # 5. CHT 4G LTE Gaming Network:
+    #    BBR + live fq on rmnet_data*/wlan* + tight 128KB TSQ + 16KB lowat + 1MB wmem cap
+    #    to eliminate 4G LTE uplink bufferbloat & ping spikes in real-time games
     apply_live_qdisc fq
     w /proc/sys/net/ipv4/tcp_congestion_control bbr
     w /proc/sys/net/ipv4/tcp_low_latency 1
     w /proc/sys/net/ipv4/tcp_autocorking 0
     w /proc/sys/net/ipv4/tcp_notsent_lowat 16384
+    w /proc/sys/net/ipv4/tcp_limit_output_bytes 131072
     w /proc/sys/net/ipv4/tcp_ecn 0
     w /proc/sys/net/core/netdev_budget 600
-    w /proc/sys/net/core/netdev_max_backlog 4096
-    w /proc/sys/net/ipv4/tcp_rmem "4096 131072 6291456"
-    w /proc/sys/net/ipv4/tcp_wmem "4096 65536 4194304"
+    w /proc/sys/net/core/netdev_max_backlog 2048
+    w /proc/sys/net/ipv4/tcp_rmem "4096 87380 2097152"
+    w /proc/sys/net/ipv4/tcp_wmem "4096 32768 1048576"
     set_wifi_powersave off
 }
 

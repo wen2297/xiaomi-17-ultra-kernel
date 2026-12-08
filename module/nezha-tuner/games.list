@@ -42,7 +42,12 @@ com.netease.newspike
 com.proximabeta.mf.uamo
 com.ea.gp.apexlegendsmobilefps
 
-# 台灣熱門手遊 / MMORPG / 轉珠 / 音遊 / 沙盒
+# 台灣熱門手遊 / 體育競技 / MMORPG / 轉珠 / 音遊 / 沙盒
+# 全明星街球派對 (台港澳 / 國際 / 日服 / 陸服)
+com.longe.allstarhmt
+com.netease.dcd
+com.netease.dunkcdjp
+com.netease.qmxjqpd
 com.madhead.tos.zh
 jp.co.mixi.monsterstrikeTW
 com.nianticlabs.pokemongo

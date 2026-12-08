@@ -56,6 +56,6 @@ fi
 
 # Optional: auto-install bundled Nezha SM8850 Adaptive Tuner KSU module if ksud exists
 if [ -f "$AKHOME/nezha_tuner.zip" ] && [ -x "/data/adb/ksud" ]; then
-    ui_print "Installing Nezha SM8850 Adaptive Tuner v1.2.0 TW/CHT (KernelSU module)...";
+    ui_print "Installing Nezha SM8850 Adaptive Tuner v1.2.1 TW/CHT 4G (KernelSU module)...";
     /data/adb/ksud module install "$AKHOME/nezha_tuner.zip" || ui_print "Note: You can also install NezhaTuner-SM8850-KSU.zip manually in KernelSU Manager.";
 fi
