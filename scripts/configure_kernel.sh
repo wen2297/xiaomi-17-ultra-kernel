@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Configure gki_defconfig and localversion for Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4)
+# KernelSU-Next (NO SUSFS) + Performance + Power Saving + Advanced Features.
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+COMMON_DIR="${1:?Usage: $0 <common_kernel_dir>}"
+DEFCONFIG="$COMMON_DIR/arch/arm64/configs/gki_defconfig"
+
+KERNEL_SUFFIX="${KERNEL_SUFFIX:-android16-5-nezha-hyperos4}"
+ADIOS_ENABLE="${ADIOS_ENABLE:-true}"
+REKERNEL_ENABLE="${REKERNEL_ENABLE:-true}"
+BBG_ENABLE="${BBG_ENABLE:-true}"
+BETTER_NET="${BETTER_NET:-true}"
+BBR_DEFAULT="${BBR_DEFAULT:-false}"
+
+if [[ ! -f "$DEFCONFIG" ]]; then
+  echo "[ERROR] gki_defconfig not found: $DEFCONFIG" >&2
+  exit 1
+fi
+
+echo "[+] Applying base Xiaomi 17 Ultra (nezha) performance/power/advanced config..."
+
+# Clean -dirty suffix & set clean UTS_RELEASE localversion
+SETLOCALVERSION="$COMMON_DIR/scripts/setlocalversion"
+sed -i 's/ -dirty//g' "$SETLOCALVERSION"
+sed -i 's/${scm_version}//g' "$SETLOCALVERSION"
+
+# Replace default CONFIG_LOCALVERSION="-4k" with clean Xiaomi 17 Ultra KMI string
+CLEAN_SUFFIX="${KERNEL_SUFFIX#-}"
+sed -i "s|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"-${CLEAN_SUFFIX}\"|" "$DEFCONFIG"
+
+# Core + Xiaomi SM8850 + KernelSU-Next (NO SUSFS)
+cat >> "$DEFCONFIG" <<'EOF'
+
+# === Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) Custom Configuration ===
+CONFIG_LOCALVERSION_AUTO=n
+CONFIG_RFKILL=y
+CONFIG_HEADERS_INSTALL=y
+CONFIG_KSU=y
+CONFIG_KSU_DEBUG=n
+CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
+CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_ZRAM_BACKEND_LZ4=y
+CONFIG_ZRAM_BACKEND_ZSTD=y
+CONFIG_ZRAM_MULTI_COMP=y
+CONFIG_ZRAM_WRITEBACK=y
+CONFIG_TCP_CONG_ADVANCED=y
+CONFIG_TCP_CONG_CUBIC=y
+CONFIG_TCP_CONG_BBR=y
+CONFIG_TCP_CONG_VEGAS=y
+CONFIG_TCP_CONG_NV=y
+CONFIG_TCP_CONG_WESTWOOD=y
+CONFIG_TCP_CONG_HTCP=y
+CONFIG_TCP_CONG_BRUTAL=y
+EOF
+
+if [[ "$BBR_DEFAULT" == "true" ]]; then
+  echo 'CONFIG_DEFAULT_TCP_CONG="bbr"' >> "$DEFCONFIG"
+  echo 'CONFIG_DEFAULT_BBR=y' >> "$DEFCONFIG"
+else
+  echo 'CONFIG_DEFAULT_TCP_CONG="cubic"' >> "$DEFCONFIG"
+  echo 'CONFIG_DEFAULT_CUBIC=y' >> "$DEFCONFIG"
+fi
+
+if [[ "$ADIOS_ENABLE" == "true" ]]; then
+  cat >> "$DEFCONFIG" <<'EOF'
+CONFIG_MQ_IOSCHED_ADIOS=y
+CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y
+EOF
+fi
+
+if [[ "$REKERNEL_ENABLE" == "true" ]]; then
+  cat >> "$DEFCONFIG" <<'EOF'
+CONFIG_REKERNEL=y
+CONFIG_REKERNEL_NETWORK=y
+EOF
+fi
+
+if [[ "$BETTER_NET" == "true" ]]; then
+  cat >> "$DEFCONFIG" <<'EOF'
+CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+CONFIG_NETFILTER_XT_SET=y
+CONFIG_IP_SET=y
+CONFIG_IP_SET_MAX=65534
+CONFIG_IP_SET_BITMAP_IP=y
+CONFIG_IP_SET_BITMAP_IPMAC=y
+CONFIG_IP_SET_BITMAP_PORT=y
+CONFIG_IP_SET_HASH_IP=y
+CONFIG_IP_SET_HASH_IPMARK=y
+CONFIG_IP_SET_HASH_IPPORT=y
+CONFIG_IP_SET_HASH_IPPORTIP=y
+CONFIG_IP_SET_HASH_IPPORTNET=y
+CONFIG_IP_SET_HASH_IPMAC=y
+CONFIG_IP_SET_HASH_MAC=y
+CONFIG_IP_SET_HASH_NETPORTNET=y
+CONFIG_IP_SET_HASH_NET=y
+CONFIG_IP_SET_HASH_NETNET=y
+CONFIG_IP_SET_HASH_NETPORT=y
+CONFIG_IP_SET_HASH_NETIFACE=y
+CONFIG_IP_SET_LIST_SET=y
+CONFIG_IP6_NF_NAT=y
+CONFIG_IP6_NF_TARGET_MASQUERADE=y
+EOF
+fi
+
+if [[ "$BBG_ENABLE" == "true" ]]; then
+  echo "CONFIG_BBG=y" >> "$DEFCONFIG"
+fi
+
+# Strictly ensure NO SUSFS options exist
+sed -i '/CONFIG_KSU_SUSFS/d' "$DEFCONFIG"
+
+echo "[+] gki_defconfig configured with LOCALVERSION=-${CLEAN_SUFFIX} (NO SUSFS)."

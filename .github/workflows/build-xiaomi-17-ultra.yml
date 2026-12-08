@@ -1,0 +1,325 @@
+name: Build Xiaomi 17 Ultra (nezha) Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_branch:
+        description: 'GKI android16-6.12 基礎分支（6.12.69 為最新 HyperOS 4 / android16-5 KMI；6.12.23 對應 MiCode popsicle-w-oss ACK_SHA）'
+        required: true
+        type: choice
+        default: 'android16-6.12-2026-03'
+        options:
+          - 'android16-6.12-2026-03'
+          - 'android16-6.12-2025-06'
+      ksunext_ref:
+        description: 'KernelSU-Next 版本（標籤或分支，例如 v3.4.2、latest 或 dev；不含 SUSFS）'
+        required: true
+        type: string
+        default: 'v3.4.2'
+      kernel_suffix:
+        description: '內核版本後綴（LOCALVERSION，開頭無須加連字號）'
+        required: true
+        type: string
+        default: 'android16-5-nezha-hyperos4'
+      adios_enable:
+        description: '啟用 ADIOS I/O 排程器（效能：降低 UFS 讀寫延遲）'
+        required: true
+        type: boolean
+        default: true
+      lz4_zstd_enable:
+        description: '啟用 LZ4 1.10.0 + ZSTD 1.5.7 補丁（效能：加速 ZRAM 壓縮/解壓）'
+        required: true
+        type: boolean
+        default: true
+      rekernel_enable:
+        description: '啟用 Re-Kernel + Netlink（省電：配合 Freezer / NoActive 墓碑凍結）'
+        required: true
+        type: boolean
+        default: true
+      baseband_guard:
+        description: '啟用 Baseband-guard 核心級基帶保護（防止非用戶分區寫入）'
+        required: true
+        type: boolean
+        default: true
+      better_net:
+        description: '啟用進階網路支援（Netfilter / IPSet / IPv6 NAT + VINTF 隱藏補丁）'
+        required: true
+        type: boolean
+        default: true
+      bbr_default:
+        description: '將 BBR 設為預設 TCP 擁塞控制（關閉則預設 CUBIC 較省電，仍可於系統內切換 BBR/Brutal）'
+        required: true
+        type: boolean
+        default: false
+      kpm_enable:
+        description: '啟用 KPM (KPatch-Next) 核心修補（進階功能，預設關閉）'
+        required: true
+        type: boolean
+        default: false
+      publish_release:
+        description: '編譯完成後自動發佈至 GitHub Releases'
+        required: true
+        type: boolean
+        default: true
+
+env:
+  TZ: Asia/Taipei
+
+jobs:
+  build:
+    name: Build AnyKernel3 (nezha / SM8850)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space & install build dependencies
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            aria2 bc binutils bison ccache curl file flex git \
+            libdw-dev libelf-dev libssl-dev make perl python-is-python3 \
+            unzip zip
+          df -h
+
+      - name: Configure ccache
+        run: |
+          echo "CCACHE_DIR=$HOME/.ccache-nezha-${{ inputs.kernel_branch }}" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=3G" >> "$GITHUB_ENV"
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-nezha-${{ inputs.kernel_branch }}-${{ inputs.ksunext_ref }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-nezha-${{ inputs.kernel_branch }}-${{ inputs.ksunext_ref }}-
+            ccache-nezha-${{ inputs.kernel_branch }}-
+
+      - name: Download android16-6.12 GKI source & Clang 19 / Rust / build-tools
+        run: |
+          source configs/sm8850_base.env
+          WORKDIR="$GITHUB_WORKSPACE/kernel_workspace"
+          rm -rf "$WORKDIR"
+          mkdir -p "$WORKDIR/clang19" "$WORKDIR/rust"
+
+          echo "[+] Downloading GKI source (${{ inputs.kernel_branch }}) and LLVM Clang 19 r536225..."
+          (
+            aria2c -q -s16 -x16 -k1M \
+              "${GKI_COMMON_REPO}/archive/refs/heads/${{ inputs.kernel_branch }}.zip" \
+              -d "$WORKDIR" -o common.zip
+            unzip -q "$WORKDIR/common.zip" -d "$WORKDIR"
+            mv "$WORKDIR/android_gki_kernel_common-${{ inputs.kernel_branch }}" "$WORKDIR/common"
+            rm -f "$WORKDIR/common.zip"
+          ) &
+
+          (
+            aria2c -q -s16 -x16 -k1M \
+              "${TOOLCHAIN_RELEASE_BASE}/clang-r536225.zip" \
+              -d "$WORKDIR" -o clang.zip
+            unzip -q "$WORKDIR/clang.zip" -d "$WORKDIR/clang19"
+            rm -f "$WORKDIR/clang.zip"
+          ) &
+
+          (
+            aria2c -q -s16 -x16 -k1M \
+              "${TOOLCHAIN_RELEASE_BASE}/rust.zip" \
+              -d "$WORKDIR" -o rust.zip
+            unzip -q "$WORKDIR/rust.zip" -d "$WORKDIR/rust"
+            rm -f "$WORKDIR/rust.zip"
+          ) &
+
+          (
+            aria2c -q -s16 -x16 -k1M \
+              "${TOOLCHAIN_RELEASE_BASE}/build-tools.zip" \
+              -d "$WORKDIR" -o build-tools.zip
+            unzip -q "$WORKDIR/build-tools.zip" -d "$WORKDIR"
+            rm -f "$WORKDIR/build-tools.zip"
+          ) &
+
+          wait
+          echo "[+] Source and toolchain download complete."
+          ls -la "$WORKDIR"
+
+      - name: Sync MiCode popsicle-w-oss reference metadata
+        run: |
+          chmod +x scripts/*.sh
+          scripts/sync_micode_ref.sh \
+            "$GITHUB_WORKSPACE/kernel_workspace" \
+            "$GITHUB_WORKSPACE/kernel_workspace/micode-popsicle-w-oss-manifest.txt"
+          cat "$GITHUB_WORKSPACE/kernel_workspace/micode-popsicle-w-oss-manifest.txt"
+
+      - name: Integrate KernelSU-Next (NO SUSFS)
+        id: ksu
+        run: |
+          scripts/setup_ksunext.sh \
+            "$GITHUB_WORKSPACE/kernel_workspace" \
+            "${{ inputs.ksunext_ref }}"
+
+      - name: Apply Xiaomi SM8850, ZRAM, VINTF, CVE & Baseband-guard patches
+        env:
+          LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
+          BETTER_NET: ${{ inputs.better_net }}
+          BBG_ENABLE: ${{ inputs.baseband_guard }}
+        run: |
+          scripts/apply_patches.sh "$GITHUB_WORKSPACE/kernel_workspace/common"
+
+      - name: Configure Xiaomi 17 Ultra (nezha) kernel defconfig
+        env:
+          KERNEL_SUFFIX: ${{ inputs.kernel_suffix }}
+          ADIOS_ENABLE: ${{ inputs.adios_enable }}
+          REKERNEL_ENABLE: ${{ inputs.rekernel_enable }}
+          BBG_ENABLE: ${{ inputs.baseband_guard }}
+          BETTER_NET: ${{ inputs.better_net }}
+          BBR_DEFAULT: ${{ inputs.bbr_default }}
+        run: |
+          scripts/configure_kernel.sh "$GITHUB_WORKSPACE/kernel_workspace/common"
+
+      - name: Compile android16-6.12 GKI kernel Image
+        run: |
+          WORKDIR="$GITHUB_WORKSPACE/kernel_workspace"
+          COMMON_DIR="$WORKDIR/common"
+
+          export PATH="$WORKDIR/clang19/bin:$WORKDIR/build-tools/bin:$WORKDIR/rust/bin:$PATH"
+          export LIBCLANG_PATH="$WORKDIR/clang19/lib"
+          export RUSTC="rustc"
+          export BINDGEN="bindgen"
+
+          echo "=== Toolchain Versions ==="
+          clang --version | head -n 1
+          ld.lld --version | head -n 1
+          rustc -V || true
+          bindgen --version || true
+          pahole --version || true
+
+          mkdir -p "$CCACHE_DIR"
+          ccache -M "$CCACHE_MAXSIZE"
+          ccache -o compression=true
+          ccache -o sloppiness=file_stat_matches,include_file_ctime,include_file_mtime,pch_defines,file_macro,time_macros
+          export CCACHE_COMPILERCHECK="none"
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          export CCACHE_NOHASHDIR="true"
+
+          # Create single-token clang+ccache wrapper so Kbuild $(CC) expansions stay clean
+          REAL_CLANG="$WORKDIR/clang19/bin/clang"
+          cat > "$WORKDIR/clang-ccache" <<EOF
+          #!/usr/bin/env bash
+          exec ccache "$REAL_CLANG" "\$@"
+          EOF
+          chmod +x "$WORKDIR/clang-ccache"
+          echo "[+] Wrapper include dir: $("$WORKDIR/clang-ccache" -print-file-name=include)"
+
+          cd "$COMMON_DIR"
+
+          # Remap absolute paths to relative paths for Linux 6.12 gendwarfksyms KMI consistency
+          COMMON_REAL_PATH="$(pwd -P)"
+          ROOT_REAL_PATH="$(dirname "$COMMON_REAL_PATH")"
+          export KCFLAGS="-fdebug-prefix-map=${ROOT_REAL_PATH}=. -fmacro-prefix-map=${ROOT_REAL_PATH}=. -ffile-prefix-map=${ROOT_REAL_PATH}=. -no-canonical-prefixes -O2 -pipe -Wno-error -fno-stack-protector -D__ANDROID_COMMON_KERNEL__"
+          export KBUILD_BUILD_USER="nezha"
+          export KBUILD_BUILD_HOST="xiaomi-17-ultra"
+          export KBUILD_BUILD_TIMESTAMP="Sun May 25 13:00:00 UTC 2025"
+
+          source "./_setup_env.sh" 2>/dev/null || true
+
+          MAKE_BASE_ARGS=(
+            -j"$(nproc --all)"
+            LLVM=1
+            LLVM_IAS=1
+            ARCH=arm64
+            CROSS_COMPILE=aarch64-linux-gnu-
+            LD=ld.lld
+            HOSTCC=clang
+            HOSTLD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            AS=clang
+            READELF=llvm-readelf
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            OBJSIZE=llvm-size
+            STRIP=llvm-strip
+            O=out
+          )
+
+          echo "[+] Running gki_defconfig..."
+          make "${MAKE_BASE_ARGS[@]}" CC="$REAL_CLANG" gki_defconfig
+
+          echo "[+] Installing UAPI headers (for KernelSU-Next preinit support)..."
+          make "${MAKE_BASE_ARGS[@]}" CC="$REAL_CLANG" headers_install
+
+          echo "[+] Building kernel Image..."
+          make "${MAKE_BASE_ARGS[@]}" CC="$WORKDIR/clang-ccache" Image
+
+          echo "=== ccache stats ==="
+          ccache -s
+          ls -lh "$COMMON_DIR/out/arch/arm64/boot/Image"
+
+      - name: Verify kernel & package boot-only ARM64 AnyKernel3 zip
+        id: package
+        env:
+          KERNEL_BRANCH: ${{ inputs.kernel_branch }}
+          ADIOS_ENABLE: ${{ inputs.adios_enable }}
+          REKERNEL_ENABLE: ${{ inputs.rekernel_enable }}
+          LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
+          BBG_ENABLE: ${{ inputs.baseband_guard }}
+          BETTER_NET: ${{ inputs.better_net }}
+          BBR_DEFAULT: ${{ inputs.bbr_default }}
+          KPM_ENABLE: ${{ inputs.kpm_enable }}
+        run: |
+          scripts/package_anykernel3.sh \
+            "$GITHUB_WORKSPACE/kernel_workspace" \
+            "$GITHUB_WORKSPACE/kernel_workspace/common/out" \
+            "$GITHUB_WORKSPACE/dist"
+
+      - name: Upload AnyKernel3 build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.zip_name }}
+          path: |
+            dist/*.zip
+            dist/BUILD_INFO.txt
+            dist/SHA256SUMS
+            dist/kernel.config
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: inputs.publish_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="nezha-${{ steps.package.outputs.kernel_release }}-$(date +'%Y%m%d-%H%M')"
+          ZIP_FILE="$GITHUB_WORKSPACE/dist/${{ steps.package.outputs.zip_name }}"
+
+          cat > "$GITHUB_WORKSPACE/dist/RELEASE_NOTES.md" <<EOF
+          ## Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) Custom Kernel
+
+          - **Kernel Release**: \`${{ steps.package.outputs.kernel_release }}\`
+          - **Base GKI Branch**: \`${{ inputs.kernel_branch }}\` (Android 16 / 6.12 GKI)
+          - **MiCode Reference**: \`MiCode/Xiaomi_Kernel_OpenSource\` (\`popsicle-w-oss\` @ \`${{ env.MICODE_COMMIT }}\`)
+          - **Root Solution**: KernelSU-Next \`${{ steps.ksu.outputs.ksu_tag }}\` (version \`${{ steps.ksu.outputs.ksu_version }}\`) — **不含 SUSFS**
+          - **AnyKernel3**: Boot-only 安全刷入，內建 **ARM64-v8a** \`busybox\` / \`magiskboot\` / \`magiskpolicy\`（相容 SM8850 純 64 位元架構）
+
+          ### 整合特性
+          - **小米 SM8850 相容性**：DRM clone validation 修正、DMV vendor hooks 檢查、內建 \`CONFIG_RFKILL=y\`
+          - **效能優化**：ADIOS I/O 排程器（\`${{ inputs.adios_enable }}\`）、LZ4 1.10.0 + ZSTD 1.5.7（\`${{ inputs.lz4_zstd_enable }}\`）、Clang 19 O2 優化
+          - **省電優化**：Re-Kernel + Netlink 墓碑凍結支援（\`${{ inputs.rekernel_enable }}\`）、\`CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y\`、無 SUSFS 額外系統呼叫開銷
+          - **進階功能**：Baseband-guard 基帶保護（\`${{ inputs.baseband_guard }}\`）、Mountify (\`TMPFS_XATTR\` / \`TMPFS_POSIX_ACL\`)、進階 Netfilter / IPSet / IPv6 NAT + VINTF 隱藏補丁（\`${{ inputs.better_net }}\`）、完整 TCP 擁塞演算法套件（CUBIC / BBR / Brutal / Vegas / NV / Westwood / HTCP）
+
+          ### SHA256 校驗
+          \`\`\`text
+          $(cat "$GITHUB_WORKSPACE/dist/SHA256SUMS")
+          \`\`\`
+
+          > **安全提示**：本刷機包僅替換作用中 \`boot\` 分區內的核心 \`Image\`，不觸碰 \`vendor_boot\` / \`dtbo\` / \`init_boot\` / \`vbmeta\` / \`super\`。刷入前請務必先備份原廠 \`boot.img\`。
+          EOF
+
+          gh release create "$TAG" \
+            "$ZIP_FILE" \
+            "$GITHUB_WORKSPACE/dist/SHA256SUMS" \
+            "$GITHUB_WORKSPACE/dist/BUILD_INFO.txt" \
+            --title "Xiaomi 17 Ultra (nezha) ${{ steps.package.outputs.kernel_release }} | KSUNext ${{ steps.ksu.outputs.ksu_tag }}" \
+            --notes-file "$GITHUB_WORKSPACE/dist/RELEASE_NOTES.md"

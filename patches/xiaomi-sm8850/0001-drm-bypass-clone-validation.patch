@@ -1,0 +1,25 @@
+From: Xiaomi 17 Ultra SM8850 Kernel Project
+Subject: [PATCH] ANDROID: GKI: bypass strict DRM clone validation for Xiaomi SM8850
+
+Xiaomi SM8850 (pudding/pandora/popsicle/nezha) SDE/DRM display stack may
+configure encoder masks that trigger strict clone validation in mainline
+drm_atomic_check_valid_clones(). Warn once and continue instead of failing
+with -EINVAL.
+
+--- a/drivers/gpu/drm/drm_atomic_helper.c
++++ b/drivers/gpu/drm/drm_atomic_helper.c
+@@ -589,9 +589,11 @@ static int drm_atomic_check_valid_clones(struct drm_atomic_state *state,
+ 
+ 		if ((crtc_state->encoder_mask & drm_enc->possible_clones) !=
+ 		    crtc_state->encoder_mask) {
+-			DRM_DEBUG("crtc%d failed valid clone check for mask 0x%x\n",
+-				  crtc->base.id, crtc_state->encoder_mask);
+-			return -EINVAL;
++			drm_warn_once(crtc->dev,
++				      "bypassing clone validation for crtc%d mask 0x%x encoder%d possible_clones 0x%x\n",
++				      crtc->base.id, crtc_state->encoder_mask,
++				      drm_enc->base.id, drm_enc->possible_clones);
++			continue;
+ 		}
+ 	}
+ 

@@ -1,0 +1,10 @@
+# Build directories & artifacts
+kernel_workspace/
+out/
+dist/
+*.zip
+*.img
+*.log
+*.rej
+*.orig
+.ccache*/

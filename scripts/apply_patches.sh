@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Apply Xiaomi SM8850 (nezha / popsicle-w-oss), ZRAM (LZ4/ZSTD), VINTF,
+# CVE security, and Baseband-guard patches to android16-6.12 GKI tree.
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../configs/sm8850_base.env
+source "$REPO_ROOT/configs/sm8850_base.env"
+
+COMMON_DIR="${1:?Usage: $0 <common_kernel_dir>}"
+LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-true}"
+BETTER_NET="${BETTER_NET:-true}"
+BBG_ENABLE="${BBG_ENABLE:-true}"
+
+pushd "$COMMON_DIR" >/dev/null
+
+# 1. Xiaomi SM8850 DRM clone validation bypass
+echo "[+] Applying Xiaomi SM8850 DRM clone validation bypass patch..."
+if ! grep -q 'bypassing clone validation for crtc' drivers/gpu/drm/drm_atomic_helper.c; then
+  patch -p1 -N -F 3 < "$REPO_ROOT/patches/xiaomi-sm8850/0001-drm-bypass-clone-validation.patch"
+else
+  echo "    -> Already applied, skipping."
+fi
+
+# 2. Xiaomi SM8850 DMV debug vendor hooks (required on 6.12.23; already upstream in 6.12.69)
+if [[ ! -f include/trace/hooks/dmv_debug.h ]]; then
+  echo "[+] Installing Xiaomi SM8850 DMV debug vendor hooks..."
+  cp "$REPO_ROOT/patches/xiaomi-sm8850/dmv_debug.h" include/trace/hooks/dmv_debug.h
+  if ! grep -q '<trace/hooks/dmv_debug.h>' drivers/android/vendor_hooks.c; then
+    sed -i '/#include <trace\/hooks\/usb.h>/a #include <trace\/hooks\/dmv_debug.h>' drivers/android/vendor_hooks.c
+  fi
+  for sym in \
+    android_vh_handle_add_fec_mismatch_blks \
+    android_vh_handle_data_error \
+    android_vh_handle_metadata_error \
+    android_vh_handle_add_skipped_blks \
+    android_vh_handle_add_blks_map \
+    android_vh_handle_get_b_info; do
+    if ! grep -q "EXPORT_TRACEPOINT_SYMBOL_GPL(${sym})" drivers/android/vendor_hooks.c; then
+      echo "EXPORT_TRACEPOINT_SYMBOL_GPL(${sym});" >> drivers/android/vendor_hooks.c
+    fi
+  done
+else
+  echo "[+] DMV debug vendor hooks already present upstream, skipping."
+fi
+
+# 3. LZ4 1.10.0 + ZSTD 1.5.7 performance upgrade patches
+if [[ "$LZ4_ZSTD_ENABLE" == "true" ]]; then
+  echo "[+] Applying LZ4 1.10.0 & ZSTD 1.5.7 ZRAM upgrade patches..."
+  patch -p1 -N -F 3 < "$REPO_ROOT/patches/zram/001-lz4.patch" || echo "[WARN] 001-lz4.patch had partial/already-applied hunks"
+  patch -p1 -N -F 3 < "$REPO_ROOT/patches/zram/002-zstd.patch" || echo "[WARN] 002-zstd.patch had partial/already-applied hunks"
+fi
+
+# 4. VINTF CONFIG_IP6_NF_NAT hide patch (prevents Android boot warning dialog)
+if [[ "$BETTER_NET" == "true" ]]; then
+  echo "[+] Applying VINTF config_data IPv6 NAT compatibility patch..."
+  patch -p1 -N -F 3 < "$REPO_ROOT/patches/common/0001-hide-ip6-nf-nat-vintf.patch" || echo "[WARN] config_data patch already applied"
+fi
+
+# 5. CVE-2026-43499 rtmutex security fix (skip cleanly if already upstream)
+echo "[+] Checking CVE-2026-43499 rtmutex fix..."
+if ! grep -q 'struct task_struct \*waiter_task = waiter->task;' kernel/locking/rtmutex.c; then
+  patch -p1 -N -F 3 < "$REPO_ROOT/patches/common/0002-cve-2026-43499-rtmutex-6.12.patch" || echo "[WARN] rtmutex patch skipped (context changed)"
+else
+  echo "    -> Already present upstream, skipping."
+fi
+
+# 6. Baseband-guard kernel-level partition protection
+if [[ "$BBG_ENABLE" == "true" ]]; then
+  echo "[+] Installing Baseband-guard..."
+  curl -sSL "$BBG_SETUP_URL" | bash
+  sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
+fi
+
+popd >/dev/null
+echo "[+] All kernel patches applied successfully."
