@@ -1,58 +1,46 @@
-# Xiaomi 17 Ultra (`nezha`) Custom Kernel
+# Xiaomi 17 Ultra (`nezha`) Custom Kernel — HyperOS & AOSP Dual Editions
 
-適用於 **小米 17 Ultra（`nezha` / SM8850 / 驍龍 8 Elite Gen 5 / HyperOS 4）** 的 `android16-6.12` GKI + `MiCode/Xiaomi_Kernel_OpenSource`（`popsicle-w-oss`）內核自動編譯專案。
+適用於 **小米 17 Ultra（`nezha` / SM8850 / 驍龍 8 Elite Gen 5）** 的 `android16-6.12` GKI + `MiCode/Xiaomi_Kernel_OpenSource`（`popsicle-w-oss`）雙版本內核自動編譯專案。
 
-整合 **官方 KernelSU（`tiann/KernelSU`，不含 SUSFS）**、效能、省電與進階功能，並內建 **Nezha SM8850 Adaptive Tuner v1.1.0**（影音極致省電 / 日常流暢省電 / 遊戲高採樣低延遲三模式調教），透過 GitHub Actions 產出 **ARM64-v8a Boot-only AnyKernel3 刷機包**。
-
----
-
-## 專案規格
-
-| 項目 | 規格 |
-| :--- | :--- |
-| **目標機型** | Xiaomi 17 Ultra（`nezha`），相容小米 17 系列 SM8850（`nezha` / `popsicle` / `pandora` / `pudding`） |
-| **系統環境** | HyperOS 4（Android 16 / `android16-6.12` GKI，`android16-5` KMI） |
-| **基礎內核** | `android16-6.12-2026-03`（6.12.69，預設）或 `android16-6.12-2025-06`（6.12.23，對應 MiCode `ACK_SHA`） |
-| **MiCode 參考來源** | [`MiCode/Xiaomi_Kernel_OpenSource`](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/popsicle-w-oss) 分支 `popsicle-w-oss` |
-| **編譯工具鏈** | AOSP LLVM Clang 19 (`r536225`) + LLD + Rust 1.82 + `gendwarfksyms` KMI 路徑重映射 |
-| **Root 方案** | 官方 [KernelSU](https://github.com/tiann/KernelSU)（預設 `v3.3.1`，**明確不含 SUSFS**） |
-| **刷機包格式** | Boot-only AnyKernel3（內建 ARM64-v8a `busybox` / `magiskboot` / `magiskpolicy`，適配 SM8850 純 64 位元架構） |
+同時提供 **1. 官方澎湃 HyperOS 專用版** 與 **2. 類原生 AOSP / LineageOS 專用版** 兩款核心，均整合 **官方 KernelSU（`tiann/KernelSU`，不含 SUSFS）** 與 **Nezha SM8850 Adaptive Tuner v1.3.0**（Wi-Fi 6/7 穩定低抖動 + 中華電信 4G LTE 防緩衝膨脹 + MGLRU/UFS4.0 防掉幀 + 台灣常用 App 四模式省電與遊戲高採樣率）。
 
 ---
 
-## 整合特性
+## 雙版本內核差異對照
 
-### 1. 小米 SM8850（`nezha` / `popsicle-w-oss`）相容性
-- **DRM Clone Validation 修正**：繞過 `drm_atomic_check_valid_clones()` 嚴格檢查，確保小米 SM8850 顯示管線正常初始化。
-- **Xiaomi DMV Vendor Hooks**：於未內建該 hook 的 6.12 基準版本自動補齊並匯出 `android_vh_handle_*` tracepoints（6.12.69 已上游內建時自動跳過）。
-- **內建 `CONFIG_RFKILL=y`**：對齊小米 SM8850 原廠 boot 內核基準配置。
-- **MiCode 元資料追蹤**：編譯時自動拉取 `MiCode/Xiaomi_Kernel_OpenSource` (`popsicle-w-oss`) 並於刷機包內寫入 `MICODE_REF.txt`。
+| 項目 | 1. 官方澎湃專用版 (`HyperOS`) | 2. 類原生專用版 (`AOSP`) |
+| :--- | :--- | :--- |
+| **適用系統** | 小米官方 **HyperOS 4 / HyperOS 3**（台版 / 國行 / 歐版 / 官改） | **LineageOS / PixelOS / Evolution X / YAAP / Paranoid Android** 等類原生 ROM |
+| **刷機包檔名** | `AnyKernel3-Xiaomi17Ultra-nezha-HyperOS-*.zip` | `AnyKernel3-Xiaomi17Ultra-nezha-AOSP-*.zip` |
+| **版本後綴** | `-android16-5-nezha-hyperos4` | `-android16-5-nezha-aosp` |
+| **背景凍結機制** | 啟用 **Re-Kernel + Netlink** (`CONFIG_REKERNEL=y`)，支援小米墓碑 / Freezer / NoActive | **關閉 Re-Kernel**（零 Binder 攔截開銷），純淨使用類原生 Android 16 原生 **cgroup v2 Cached App Freezer** |
+| **類原生擴充支援** | 標準澎湃 GKI KMI 安全配置 | 啟用 100% KABI 安全之 **NTSync (`/dev/ntsync`)**（Winlator/Proton 遊戲加速）、`PID_NS` / `IPC_NS` / `USER_NS` / `POSIX_MQUEUE` / `DEVTMPFS`（容器 / Termux chroot）與 `BT_HCIVHCI` |
+| **SM8850 驅動相容** | DRM clone 修正 + DMV hooks + `RFKILL=y` + VINTF 隱藏補丁 | **完整保留**（100% 相容類原生 ROM 載入之小米/高通 `vendor_dlkm` 模組） |
+| **Root 與檔案系統** | 官方 KernelSU `v3.3.1`（無 SUSFS）+ `NTFS3` 原生讀寫 | 官方 KernelSU `v3.3.1`（無 SUSFS）+ `NTFS3` 原生讀寫 |
 
-### 2. 官方 KernelSU（`tiann/KernelSU`，不含 SUSFS）
-- 整合官方 `tiann/KernelSU`，自動修正 Linux 6.12 `O=out` 離樹編譯時 `KSU_KERNEL_DIR` 路徑解析問題。
-- 啟用 `headers_install` 以完整支援 KernelSU `preinit` 機制。
-- **明確排除 SUSFS**：不含任何 SUSFS 補丁或 `CONFIG_KSU_SUSFS*` 設定，保持低開銷與高穩定性。
+---
 
-### 3. 效能、省電與網路核心配置（單一來源 `configs/nezha_perf_power.fragment`）
-- **效能**：ADIOS I/O 排程器、LZ4 1.10.0 + ZSTD 1.5.7、MGLRU (`CONFIG_LRU_GEN_ENABLED=y`)、Clang 19 `-O2`。
-- **省電**：Re-Kernel + Netlink、`CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y`、`CONFIG_PM_WAKELOCKS_GC=y`（長開機 wakelock 自動回收）、`teo` cpuidle 深睡調度、預設 `CUBIC` 擁塞控制。
-- **進階**：低延遲佇列 `fq_codel`（預設）/ `fq` / `cake`、Baseband-guard (`CONFIG_BBG=y`)、Mountify (`TMPFS_XATTR` / `TMPFS_POSIX_ACL`)、Netfilter/IPSet/IPv6 NAT + VINTF 隱藏補丁、CVE-2026-43499 修復。
+## 整合核心與系統調教重點（`NezhaTuner-SM8850-KSU.zip` v1.3.0）
 
-### 4. 台灣與中華電信專屬四模式調教模組（`NezhaTuner-SM8850-KSU.zip` v1.2.0）
-隨 AnyKernel3 自動打包（亦可於 Release 單獨在官方 KernelSU Manager 刷入）：
-- **中華電信（5G / 4G / HiNet 光世代）網路最佳化**：
-  - 被動 ECN（`tcp_ecn=2` 非遊戲 / `0` 遊戲）避免台灣舊伺服器與銀行 SYN 丟包卡頓；`tcp_mtu_probing=1` 解決 HiNet PPPoE (1492) 與中華 5G 464XLAT/CLAT MTU 黑洞；IPv6 `optimistic_dad=1` 讓 5G ↔ Wi-Fi 雙棧切換零等待；`tcp_frto=2` + RACK-TLP 抵抗捷運/高鐵/電梯訊號波動；`tcp_keepalive_time=600` + `tcp_autocorking=1`（遊戲時關閉）降低 5G 數據機 RRC 喚醒耗電。
-- **四模式智慧切換（零 JVM 輪詢 + 防誤觸遲滯）**：
-  - **`video`（台灣影音極致省電）**：YouTube / ReVanced、Hami Video、MOD、巴哈姆特動畫瘋、LINE TV、MyVideo、friDay、KKTV、愛爾達、四季線上、LiTV、Netflix 等；關閉 `input_boost_ms=0`、`cpu0=2`、`cpu6=0`、`top-app uclamp.max=65`。
-  - **`tw_eco`（台灣高頻日常 App 省電）**：LINE、Threads、IG、FB、Dcard、PTT（Mo/J/Pi/Be）、巴哈、蝦皮、momo、PChome、酷澎、foodpanda、Uber Eats、高鐵 T-EX、超商/支付/銀行；壓制 WebView 與廣告無謂喚醒 Prime 超大核（`cpu6=0`、`updownmigrate 97 88`、`uclamp.max=75`、`input_boost_ms=25`），保持 120Hz 絲滑且不延遲推播。
-  - **`daily`（日常平衡）**：一般 App 維持 `input_boost_ms=40` 與 Prime 休眠。
-  - **`game`（遊戲極致模式）**：涵蓋傳說對決、神魔、怪物彈珠、原神、崩鐵、絕區零、鳴潮、PUBG、CODM、三角洲等；動態啟用 SM8850 原生高觸控採樣率與跟手性（`nezha_touchctl`）、`kgsl-3d0/touch_wake=1`、2+6 全核、即時 `tc qdisc replace ... fq` + **BBR** + 關閉 Wi-Fi 節電。
-- 在 **KernelSU Manager** 點擊模組 **Action** 按鈕可一鍵循環 `auto → game → tw_eco → daily → video` 並檢視即時系統、中華電信網路參數與硬體觸控暫存器狀態。
+### 1. Wi-Fi 6 / Wi-Fi 7 穩定性與防斷流低抖動優化
+- **UDP / HTTP3 QUIC 與手遊 UDP 防突發丟包**：將預設 Socket 緩衝提升至 `512 KB`（`rmem_default` / `wmem_default`），消除 YouTube/IG/Threads/蝦皮 QUIC 與《全明星街球派對》/傳說對決 UDP 即時對戰封包因預設 212KB 緩衝不足造成的靜默丟包。
+- **高通 Wi-Fi 聚合亂序容忍**：強制 `nf_conntrack_tcp_be_liberal=1`（防止 A-MPDU / MLO 高吞吐微亂序 ACK 被誤判斷流）並延長 UDP NAT 保活時間（`45s / 180s`）。
+- **Wi-Fi 傳送佇列防膨脹 & RPS 多核分流**：日常設定 `wlan0 txqueuelen=1000` + `fq_codel`、遊戲收緊至 `500` + `fq`，並自動將 Wi-Fi/4G 收包軟中斷分散至 6 顆能效大核（`rps_cpus=3f`），避開 `cpu6-7` Prime 超大核。
+- **雙網隔離與 Mesh 漫遊穩定**：`arp_ignore=1` + IPv4/IPv6 鄰居快取保活（`60s/120s`）；遊戲時雙重關閉 Wi-Fi DTIM / Suspend 休眠（`iw` + `wpa_cli`）。
+
+### 2. 中華電信 4G LTE 防緩衝膨脹與訊號抗波動
+- 針對中華 4G LTE 頻寬特性，遊戲模式收緊 `tcp_wmem max=1MB`、`tcp_rmem max=2MB`、`tcp_limit_output_bytes=128KB`（收緊 TSQ 減少 `rmnet_data*` 排隊延遲）、`tcp_notsent_lowat=16KB`、即時掛載 `fq` + **BBR**。
+- 日常採用被動 ECN（`tcp_ecn=2` 防台灣銀行/舊站點卡頓）、`tcp_mtu_probing=1`（相容 4G CLAT 與 HiNet PPPoE）、IPv6 `optimistic_dad=1`（4G ↔ Wi-Fi 秒切換）、`tcp_frto=2` + RACK-TLP（捷運/電梯訊號波動不掉速）。
+
+### 3. MGLRU / VM / UFS 4.0 防微掉幀與台灣 App 四模式省電
+- **MGLRU 工作集保護（`min_ttl_ms`）**：日常 `1000ms` 防 App 重載、遊戲 `2500ms` 防激戰搶頁掉幀。
+- **消除 `kcompactd` 無預警掉幀**：`vm.compaction_proactiveness=0`、`watermark_boost_factor=0`。
+- **UFS 4.0 `auto_hibern8` 動態切換** + **TEO cpuidle 深睡** + **`CONFIG_PM_WAKELOCKS_GC=y`**。
+- **雙 ROM 自動識別 + 四模式切換**：自動識別 `hyperos` / `aosp`，依前景自動切換 `video`（台灣影音省電）、`tw_eco`（LINE/Threads/IG/蝦皮/momo/Dcard/PTT/銀行 120Hz 省電）、`daily`（日常平衡）、`game`（含《全明星街球派對》、傳說對決、原神、鳴潮等，動態鎖定 SM8850 `/dev/xiaomi-touch` 高觸控採樣率與跟手性）。
 
 ---
 
 ## 刷入與安全注意事項
 
-- 本刷機包採用 **Boot-only** 安全設計：僅替換作用中 `boot` 分區內的 `Image`，絕不觸碰 `vendor_boot`、`dtbo`、`init_boot`、`vbmeta` 或 `super`。
-- 本版本整合 **官方 KernelSU (`tiann/KernelSU`)**，請使用**官方 KernelSU Manager** APP 管理 Root 與模組。
-- 刷入前請務必先備份目前系統的原廠 `boot.img`。
+- **Boot-only 安全設計**：僅替換作用中 `boot` 分區內的 `Image`，絕不觸碰 `vendor_boot`、`dtbo`、`init_boot`、`vbmeta` 或 `super`。刷入前仍建議先備份目前系統的 `boot.img`。
+- 請搭配安裝**官方 KernelSU Manager** APP；點擊模組 **Action** 按鈕可一鍵循環 `auto → game → tw_eco → daily → video` 並檢視即時 ROM 類型、Wi-Fi/4G 佇列、MGLRU 與硬體觸控暫存器狀態。

@@ -1,0 +1,5 @@
+# Xiaomi 17 Ultra (nezha / SM8850) — Variant 1: Official HyperOS 4 Fragment
+# Tailored for Xiaomi HyperOS 4 (Millet / Mi Tombstone / Freezer / NoActive integration).
+
+CONFIG_REKERNEL=y
+CONFIG_REKERNEL_NETWORK=y

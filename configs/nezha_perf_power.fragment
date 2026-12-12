@@ -1,6 +1,6 @@
-# Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) — Base Kconfig Fragment
-# Single source of truth consumed directly by scripts/configure_kernel.sh.
-# Official KernelSU (NO SUSFS) + Performance + Power Saving + Low-Jitter Networking.
+# Xiaomi 17 Ultra (nezha / SM8850) — Common Base Kconfig Fragment
+# Shared across both Official HyperOS 4 (hyperos) and AOSP / Custom ROM (aosp) variants.
+# Official KernelSU (NO SUSFS) + Performance + Power Saving + Wi-Fi/4G Low-Jitter Networking.
 
 # --- Clean UTS_RELEASE (No -dirty / auto git hash) ---
 CONFIG_LOCALVERSION_AUTO=n
@@ -13,7 +13,7 @@ CONFIG_HEADERS_INSTALL=y
 CONFIG_KSU=y
 CONFIG_KSU_DEBUG=n
 
-# --- Performance & Memory Reclaim Optimization ---
+# --- Performance, Filesystem & Memory Reclaim Optimization ---
 CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
 CONFIG_LRU_GEN=y
 CONFIG_LRU_GEN_ENABLED=y
@@ -21,6 +21,7 @@ CONFIG_ZRAM_BACKEND_LZ4=y
 CONFIG_ZRAM_BACKEND_ZSTD=y
 CONFIG_ZRAM_MULTI_COMP=y
 CONFIG_ZRAM_WRITEBACK=y
+CONFIG_NTFS3_FS=y
 
 # --- Power Saving Optimization ---
 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
@@ -41,7 +42,7 @@ CONFIG_TCP_CONG_HTCP=y
 CONFIG_TCP_CONG_BRUTAL=y
 
 # --- Low-Latency / Anti-Bufferbloat Queue Disciplines ---
-# fq_codel default for daily use, fq for BBR gaming pacing, cake available
+# fq_codel default for daily Wi-Fi/4G, fq for BBR gaming pacing, cake available
 CONFIG_NET_SCH_FQ=y
 CONFIG_NET_SCH_FQ_CODEL=y
 CONFIG_NET_SCH_CAKE=y

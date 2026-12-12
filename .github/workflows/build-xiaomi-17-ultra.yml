@@ -3,8 +3,17 @@ name: Build Xiaomi 17 Ultra (nezha) Kernel
 on:
   workflow_dispatch:
     inputs:
+      build_variant:
+        description: '建置版本（both = 同時平行編譯「官方 HyperOS 版」與「類原生 AOSP 版」兩個內核）'
+        required: true
+        type: choice
+        default: 'both'
+        options:
+          - 'both'
+          - 'hyperos'
+          - 'aosp'
       kernel_branch:
-        description: 'GKI android16-6.12 基礎分支（6.12.69 為最新 HyperOS 4 / android16-5 KMI；6.12.23 對應 MiCode popsicle-w-oss ACK_SHA）'
+        description: 'GKI android16-6.12 基礎分支（6.12.69 為最新 android16-5 KMI；6.12.23 對應 MiCode popsicle-w-oss ACK_SHA）'
         required: true
         type: choice
         default: 'android16-6.12-2026-03'
@@ -17,7 +26,7 @@ on:
         type: string
         default: 'v3.3.1'
       kernel_suffix:
-        description: '內核版本後綴（LOCALVERSION，開頭無須加連字號）'
+        description: '內核版本基礎後綴（類原生版會自動轉為 -aosp 後綴以區隔）'
         required: true
         type: string
         default: 'android16-5-nezha-hyperos4'
@@ -32,7 +41,7 @@ on:
         type: boolean
         default: true
       rekernel_enable:
-        description: '啟用 Re-Kernel + Netlink（省電：配合 Freezer / NoActive 墓碑凍結）'
+        description: '於官方 HyperOS 版啟用 Re-Kernel + Netlink（類原生 AOSP 版固定使用原生 cgroup v2 Freezer）'
         required: true
         type: boolean
         default: true
@@ -66,11 +75,31 @@ env:
   TZ: Asia/Taipei
 
 jobs:
-  build:
-    name: Build AnyKernel3 (nezha / SM8850 / Official KSU)
+  prepare:
+    name: Prepare Build Matrix
     runs-on: ubuntu-24.04
+    outputs:
+      variants: ${{ steps.matrix.outputs.variants }}
+    steps:
+      - name: Determine variants to build
+        id: matrix
+        run: |
+          case "${{ inputs.build_variant }}" in
+            hyperos) echo 'variants=["hyperos"]' >> "$GITHUB_OUTPUT" ;;
+            aosp)    echo 'variants=["aosp"]' >> "$GITHUB_OUTPUT" ;;
+            *)       echo 'variants=["hyperos","aosp"]' >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  build:
+    name: Build (${{ matrix.variant }}) AnyKernel3
+    needs: prepare
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJson(needs.prepare.outputs.variants) }}
     permissions:
-      contents: write
+      contents: read
       actions: write
     steps:
       - name: Checkout repository
@@ -87,7 +116,7 @@ jobs:
             unzip zip
           df -h
 
-      - name: Build Nezha SM8850 Adaptive Tuner v1.2.1 TW/CHT 4G (KernelSU module)
+      - name: Build Nezha SM8850 Adaptive Tuner v1.3.0 (Wi-Fi + CHT 4G + HyperOS/AOSP)
         run: |
           chmod +x scripts/*.sh
           scripts/build_tuner_module.sh "$GITHUB_WORKSPACE/dist"
@@ -101,8 +130,9 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-${{ github.run_id }}
+          key: ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-${{ github.run_id }}
           restore-keys: |
+            ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-
             ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-
             ccache-nezha-${{ inputs.kernel_branch }}-
 
@@ -149,14 +179,12 @@ jobs:
 
           wait
           echo "[+] Source and toolchain download complete."
-          ls -la "$WORKDIR"
 
       - name: Sync MiCode popsicle-w-oss reference metadata
         run: |
           scripts/sync_micode_ref.sh \
             "$GITHUB_WORKSPACE/kernel_workspace" \
             "$GITHUB_WORKSPACE/kernel_workspace/micode-popsicle-w-oss-manifest.txt"
-          cat "$GITHUB_WORKSPACE/kernel_workspace/micode-popsicle-w-oss-manifest.txt"
 
       - name: Integrate Official KernelSU (tiann/KernelSU, NO SUSFS)
         id: ksu
@@ -165,16 +193,18 @@ jobs:
             "$GITHUB_WORKSPACE/kernel_workspace" \
             "${{ inputs.ksu_ref }}"
 
-      - name: Apply Xiaomi SM8850, ZRAM, VINTF, CVE & Baseband-guard patches
+      - name: Apply patches (${{ matrix.variant }})
         env:
+          KERNEL_VARIANT: ${{ matrix.variant }}
           LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
           BETTER_NET: ${{ inputs.better_net }}
           BBG_ENABLE: ${{ inputs.baseband_guard }}
         run: |
           scripts/apply_patches.sh "$GITHUB_WORKSPACE/kernel_workspace/common"
 
-      - name: Configure Xiaomi 17 Ultra (nezha) kernel defconfig
+      - name: Configure kernel defconfig (${{ matrix.variant }})
         env:
+          KERNEL_VARIANT: ${{ matrix.variant }}
           KERNEL_SUFFIX: ${{ inputs.kernel_suffix }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
           REKERNEL_ENABLE: ${{ inputs.rekernel_enable }}
@@ -184,7 +214,7 @@ jobs:
         run: |
           scripts/configure_kernel.sh "$GITHUB_WORKSPACE/kernel_workspace/common"
 
-      - name: Compile android16-6.12 GKI kernel Image
+      - name: Compile android16-6.12 GKI kernel Image (${{ matrix.variant }})
         run: |
           WORKDIR="$GITHUB_WORKSPACE/kernel_workspace"
           COMMON_DIR="$WORKDIR/common"
@@ -194,13 +224,6 @@ jobs:
           export RUSTC="rustc"
           export BINDGEN="bindgen"
 
-          echo "=== Toolchain Versions ==="
-          clang --version | head -n 1
-          ld.lld --version | head -n 1
-          rustc -V || true
-          bindgen --version || true
-          pahole --version || true
-
           mkdir -p "$CCACHE_DIR"
           ccache -M "$CCACHE_MAXSIZE"
           ccache -o compression=true
@@ -209,18 +232,15 @@ jobs:
           export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
           export CCACHE_NOHASHDIR="true"
 
-          # Create single-token clang+ccache wrapper so Kbuild $(CC) expansions stay clean
           REAL_CLANG="$WORKDIR/clang19/bin/clang"
           cat > "$WORKDIR/clang-ccache" <<EOF
           #!/usr/bin/env bash
           exec ccache "$REAL_CLANG" "\$@"
           EOF
           chmod +x "$WORKDIR/clang-ccache"
-          echo "[+] Wrapper include dir: $("$WORKDIR/clang-ccache" -print-file-name=include)"
 
           cd "$COMMON_DIR"
 
-          # Remap absolute paths to relative paths for Linux 6.12 gendwarfksyms KMI consistency
           COMMON_REAL_PATH="$(pwd -P)"
           ROOT_REAL_PATH="$(dirname "$COMMON_REAL_PATH")"
           export KCFLAGS="-fdebug-prefix-map=${ROOT_REAL_PATH}=. -fmacro-prefix-map=${ROOT_REAL_PATH}=. -ffile-prefix-map=${ROOT_REAL_PATH}=. -no-canonical-prefixes -O2 -pipe -Wno-error -fno-stack-protector -D__ANDROID_COMMON_KERNEL__"
@@ -250,22 +270,18 @@ jobs:
             O=out
           )
 
-          echo "[+] Running gki_defconfig..."
           make "${MAKE_BASE_ARGS[@]}" CC="$REAL_CLANG" gki_defconfig
-
-          echo "[+] Installing UAPI headers (for Official KernelSU preinit support)..."
           make "${MAKE_BASE_ARGS[@]}" CC="$REAL_CLANG" headers_install
-
-          echo "[+] Building kernel Image..."
           make "${MAKE_BASE_ARGS[@]}" CC="$WORKDIR/clang-ccache" Image
 
-          echo "=== ccache stats ==="
+          echo "=== ccache stats (${{ matrix.variant }}) ==="
           ccache -s
           ls -lh "$COMMON_DIR/out/arch/arm64/boot/Image"
 
-      - name: Verify kernel & package boot-only ARM64 AnyKernel3 zip
+      - name: Verify kernel & package boot-only ARM64 AnyKernel3 zip (${{ matrix.variant }})
         id: package
         env:
+          KERNEL_VARIANT: ${{ matrix.variant }}
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
           REKERNEL_ENABLE: ${{ inputs.rekernel_enable }}
@@ -279,58 +295,98 @@ jobs:
             "$GITHUB_WORKSPACE/kernel_workspace" \
             "$GITHUB_WORKSPACE/kernel_workspace/common/out" \
             "$GITHUB_WORKSPACE/dist"
+          cat > "$GITHUB_WORKSPACE/dist/META-${{ matrix.variant }}.env" <<EOF
+          KSU_TAG=${{ steps.ksu.outputs.ksu_tag }}
+          KSU_VERSION=${{ steps.ksu.outputs.ksu_version }}
+          MICODE_COMMIT=${{ env.MICODE_COMMIT }}
+          EOF
 
-      - name: Upload AnyKernel3 & Tuner build artifacts
+      - name: Upload ${{ matrix.variant }} build artifacts
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: ${{ steps.package.outputs.zip_name }}
+          name: nezha-dist-${{ matrix.variant }}
           path: |
-            dist/*.zip
-            dist/BUILD_INFO.txt
-            dist/SHA256SUMS
-            dist/kernel.config
+            dist/AnyKernel3-*.zip
+            dist/NezhaTuner-SM8850-KSU.zip
+            dist/BUILD_INFO-*.txt
+            dist/kernel-*.config
+            dist/META-*.env
           retention-days: 30
 
-      - name: Publish GitHub Release
-        if: inputs.publish_release
+  release:
+    name: Publish Dual-Edition GitHub Release
+    needs: [prepare, build]
+    if: inputs.publish_release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: nezha-dist-*
+          path: release_dist
+          merge-multiple: true
+
+      - name: Create unified GitHub Release (HyperOS + AOSP + Tuner v1.3.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="nezha-${{ steps.package.outputs.kernel_release }}-ksu-$(date +'%Y%m%d-%H%M')"
-          ZIP_FILE="$GITHUB_WORKSPACE/dist/${{ steps.package.outputs.zip_name }}"
-          TUNER_ZIP="$GITHUB_WORKSPACE/dist/NezhaTuner-SM8850-KSU.zip"
+          cd release_dist
+          ls -lh
 
-          cat > "$GITHUB_WORKSPACE/dist/RELEASE_NOTES.md" <<EOF
-          ## Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4) Official KernelSU + TW/CHT 4G Adaptive Tuner v1.2.1
+          META_FILE="$(ls META-*.env | head -n 1)"
+          source "$META_FILE"
 
-          - **Kernel Release**: \`${{ steps.package.outputs.kernel_release }}\`
-          - **Base GKI Branch**: \`${{ inputs.kernel_branch }}\` (Android 16 / 6.12 GKI)
-          - **MiCode Reference**: \`MiCode/Xiaomi_Kernel_OpenSource\` (\`popsicle-w-oss\` @ \`${{ env.MICODE_COMMIT }}\`)
-          - **Root Solution**: 官方 **KernelSU** (\`tiann/KernelSU\`) \`${{ steps.ksu.outputs.ksu_tag }}\` (version \`${{ steps.ksu.outputs.ksu_version }}\`) — **不含 SUSFS**
-          - **AnyKernel3**: Boot-only 安全刷入，內建 **ARM64-v8a** \`busybox\` / \`magiskboot\` / \`magiskpolicy\`（相容 SM8850 純 64 位元架構）
+          sha256sum AnyKernel3-*.zip NezhaTuner-SM8850-KSU.zip BUILD_INFO-*.txt > SHA256SUMS
+          cat SHA256SUMS
 
-          ### 中華電信 4G LTE（及 HiNet Wi-Fi）專屬低延遲網路優化
-          - **4G LTE 上行防緩衝膨脹（核心關鍵）**：針對中華 4G 常見 20–150M 下載 / 10–40M 上傳頻寬，將遊戲模式收緊為 \`tcp_wmem max=1MB\`、\`tcp_rmem max=2MB\`、\`tcp_limit_output_bytes=128KB\`（收緊 TSQ 防止 4G \`rmnet_data\` 數據機排隊延遲）、\`tcp_notsent_lowat=16KB\`、\`netdev_max_backlog=2048\`，並即時對 \`rmnet_data*\` 與 \`wlan0\` 套用 \`tc qdisc replace ... root fq\` + **BBR** + \`tcp_autocorking=0\`，消除 3v3/5v5 即時對戰（如全明星街球派對）的紅 Ping 突波。
-          - **日常 4G 省電與相容性**：非遊戲模式採用被動 ECN（\`tcp_ecn=2\`）避免台灣銀行/舊站點 SYN 丟包卡頓；\`tcp_mtu_probing=1\` 相容中華 4G 464XLAT/CLAT 與 HiNet PPPoE (1492)；IPv6 \`optimistic_dad=1\` 讓 4G ↔ Wi-Fi 切換零等待；\`tcp_frto=2\` + RACK-TLP 抵抗 4G 基地台切換/捷運/電梯波動；\`tcp_keepalive_time=600\` + \`tcp_autocorking=1\` 降低 4G RRC 喚醒耗電。
+          BASE_VER="$(ls AnyKernel3-*.zip | head -n 1 | sed -E 's/^AnyKernel3-Xiaomi17Ultra-nezha-(HyperOS|AOSP)-([0-9.]+)-.*/\2/')"
+          VARIANT_SLUG="${{ inputs.build_variant == 'both' && 'dual' || inputs.build_variant }}"
+          TAG="nezha-${BASE_VER}-${VARIANT_SLUG}-ksu-$(date +'%Y%m%d-%H%M')"
 
-          ### 台灣常用 App 四模式智慧省電（\`NezhaTuner-SM8850-KSU.zip\` v1.2.1）
-          - **遊戲極致模式（\`game\`）**：已新增 **全明星街球派對**（台港澳 \`com.longe.allstarhmt\` / 國際 \`com.netease.dcd\` / 日服 / 陸服）以及傳說對決、神魔之塔、怪物彈珠、原神、崩鐵、絕區零、鳴潮、PUBG、CODM、三角洲行動等；升級安裝時會**自動合併新增項目**而不覆蓋您原本的自訂清單！
-          - **台灣影音省電（\`video\`）**：YouTube / ReVanced、Hami Video、MOD、動畫瘋、LINE TV、MyVideo、friDay、KKTV、愛爾達、四季線上、LiTV、Netflix 等。
-          - **台灣高頻日常 App 省電（\`tw_eco\`）**：LINE、Threads、IG、FB、Dcard、PTT、巴哈、蝦皮、momo、PChome、酷澎、foodpanda、Uber Eats、高鐵 T-EX、超商/支付/銀行（120Hz 流暢且不延遲推播）。
-          - **TEO 深睡 + Wakelock GC**：內核啟用 \`CONFIG_PM_WAKELOCKS_GC=y\` 與 \`cpuidle=teo\`。
+          cat > RELEASE_NOTES.md <<EOF
+          ## Xiaomi 17 Ultra (nezha / SM8850) 雙版本專屬內核（官方 HyperOS 版 + 類原生 AOSP 版）+ Tuner v1.3.0
+
+          - **基礎分支**：\`${{ inputs.kernel_branch }}\` (Android 16 / Linux \`${BASE_VER}\` GKI) + \`MiCode/Xiaomi_Kernel_OpenSource\` (\`popsicle-w-oss\` @ \`${MICODE_COMMIT}\`)
+          - **Root 方案**：官方 **KernelSU** (\`tiann/KernelSU\`) \`${KSU_TAG}\` (version \`${KSU_VERSION}\`) — **明確不含 SUSFS**
+          - **安全刷入**：Boot-only ARM64-v8a AnyKernel3（僅替換 \`boot\` 分區 \`Image\`，不觸碰 \`vendor_boot\` / \`dtbo\` / \`init_boot\` / \`vbmeta\`）
+
+          ---
+
+          ### 請依您的系統選擇對應的內核刷機包
+
+          1. **官方澎湃系統專用版（\`AnyKernel3-Xiaomi17Ultra-nezha-HyperOS-*.zip\`）**
+             - 適用：小米官方 **HyperOS 4 / HyperOS 3**（國行 / 台版 / 歐版 / 官改 ROM）
+             - 特色：內建 **Re-Kernel + Netlink** 支援小米墓碑 / Freezer / NoActive 凍結解凍通知，對齊澎湃原廠安全命名空間。
+          2. **類原生系統專用版（\`AnyKernel3-Xiaomi17Ultra-nezha-AOSP-*.zip\`）**
+             - 適用：**LineageOS / PixelOS / Evolution X / YAAP / Paranoid Android** 等 SM8850 類原生 ROM
+             - 特色：**移除多餘 Re-Kernel Binder 攔截開銷**（純淨使用類原生 Android 16 原生 \`cgroup v2\` Cached App Freezer），並額外啟用 **100% KABI 安全** 的 **NTSync (\`/dev/ntsync\`)**（大幅加速 Winlator / Proton 遊戲模擬）、完整 \`PID_NS\` / \`IPC_NS\` / \`USER_NS\` / \`POSIX_MQUEUE\` / \`DEVTMPFS\`（支援 Linux 容器 / Termux chroot）與虛擬藍牙 HCI，完美相容 SM8850 原廠 \`vendor_dlkm\` 驅動模組！
+
+          ---
+
+          ### 本次新增：Wi-Fi 6/7 穩定優化 + 系統深度調教 + 中華 4G（\`NezhaTuner-SM8850-KSU.zip\` v1.3.0）
+          - **Wi-Fi 穩定度與低抖動專項優化**：
+            - **UDP / HTTP3 QUIC 防突發丟包**：將預設 Socket 緩衝提升至 \`512 KB\`（\`rmem_default\` / \`wmem_default\`），解決 YouTube/IG/Threads/蝦皮 QUIC 與《全明星街球派對》/傳說對決 UDP 對戰瞬發封包被靜默丟棄造成的瞬移或轉圈。
+            - **高通 Wi-Fi 6/7 聚合防斷流**：強制 \`nf_conntrack_tcp_be_liberal=1\`（容忍 A-MPDU / MLO 微亂序 ACK 不誤判斷流）並延長 UDP NAT 保活（\`45s / 180s\`）。
+            - **Wi-Fi 驅動佇列防膨脹 & RPS 多核分流**：日常設定 \`wlan0 txqueuelen=1000\` + \`fq_codel\`、遊戲收緊至 \`txqueuelen=500\` + \`fq\`，並將 Wi-Fi/4G 收包軟中斷分流至 6 顆能效大核（\`rps_cpus=3f\`），避開 2 顆 Prime 超大核，隔牆 Wi-Fi 不爆 Ping 且不搶遊戲主執行緒。
+            - **雙網防干擾與 Mesh 漫遊穩定**：啟用 \`arp_ignore=1\` 與 IPv4/IPv6 鄰居表保活（\`60s/120s\`），遊戲時雙重關閉 Wi-Fi DTIM/Suspend 休眠。
+          - **新增底層防微掉幀與省電調教**：
+            - **MGLRU 工作集保護（\`min_ttl_ms\`）**：日常 \`1000ms\` 防 LINE/蝦皮切換重載，遊戲 \`2500ms\` 防激戰 \`kswapd\` 搶頁掉幀。
+            - **關閉背景碎片整理突波**：\`vm.compaction_proactiveness=0\` + \`watermark_boost_factor=0\`，消除滑動無預警微卡頓。
+            - **SM8850 UFS 4.0 \`auto_hibern8\` 動態切換** + **內建 \`CONFIG_NTFS3_FS=y\`**（支援 USB-C 隨身碟原生 NTFS 讀寫）。
+            - **雙 ROM 自動識別**：\`NezhaTuner\` 啟動時自動識別目前是 \`hyperos\` 或 \`aosp\`，皆支援台灣四模式（\`video\` / \`tw_eco\` / \`daily\` / \`game\` 含《全明星街球派對》）與中華電信 4G LTE 防緩衝膨脹優化！
 
           ### SHA256 校驗
           \`\`\`text
-          $(cat "$GITHUB_WORKSPACE/dist/SHA256SUMS")
+          $(cat SHA256SUMS)
           \`\`\`
-
-          > **升級提醒**：若已刷入上一版官方 KernelSU \`v3.3.1\` 內核，只需直接於官方 **KernelSU Manager** 刷入本次 \`NezhaTuner-SM8850-KSU.zip\` (v1.2.1) 並重開機即可自動同步最新 4G 網路參數與《全明星街球派對》清單，免重刷核心！
           EOF
 
           gh release create "$TAG" \
-            "$ZIP_FILE" \
-            "$TUNER_ZIP" \
-            "$GITHUB_WORKSPACE/dist/SHA256SUMS" \
-            "$GITHUB_WORKSPACE/dist/BUILD_INFO.txt" \
-            --title "Xiaomi 17 Ultra (nezha) ${{ steps.package.outputs.kernel_release }} | Official KSU ${{ steps.ksu.outputs.ksu_tag }} + TW/CHT 4G Tuner v1.2.1" \
-            --notes-file "$GITHUB_WORKSPACE/dist/RELEASE_NOTES.md"
+            AnyKernel3-*.zip \
+            NezhaTuner-SM8850-KSU.zip \
+            BUILD_INFO-*.txt \
+            SHA256SUMS \
+            --title "Xiaomi 17 Ultra (nezha) ${BASE_VER} | HyperOS & AOSP Dual Kernels | Official KSU ${KSU_TAG} + Tuner v1.3.0" \
+            --notes-file RELEASE_NOTES.md

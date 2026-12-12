@@ -54,5 +54,5 @@ popd >/dev/null
 unzip -t "$OUT_ZIP" >/dev/null
 rm -rf "$STAGE_DIR"
 
-echo "[+] Built KernelSU-Next companion module: $OUT_ZIP"
+echo "[+] Built Official KernelSU companion module: $OUT_ZIP"
 ls -lh "$OUT_ZIP"

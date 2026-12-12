@@ -5,9 +5,9 @@ CFG_DIR="/data/adb/nezha_tuner"
 mkdir -p "$CFG_DIR"
 
 ui_print "=============================================="
-ui_print " Nezha SM8850 Adaptive Tuner v1.2.1 (TW/CHT 4G)"
-ui_print " Xiaomi 17 Ultra (nezha / HyperOS 4 / KSU)"
-ui_print " 台灣常用 App 省電 + 中華電信 4G LTE + 遊戲低延遲"
+ui_print " Nezha SM8850 Adaptive Tuner v1.3.0"
+ui_print " 官方 HyperOS 4 & 類原生 AOSP 雙系統自動適配"
+ui_print " Wi-Fi 穩定低抖動 + 中華 4G + 台灣 App 省電 + 遊戲高採樣"
 ui_print "=============================================="
 
 for list in games.list videos.list tw_apps.list; do

@@ -2,13 +2,14 @@
 set -euo pipefail
 
 # Apply Xiaomi SM8850 (nezha / popsicle-w-oss), ZRAM (LZ4/ZSTD), VINTF,
-# CVE security, and Baseband-guard patches to android16-6.12 GKI tree.
+# CVE security, Baseband-guard, and variant-specific (HyperOS / AOSP) patches.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../configs/sm8850_base.env
 source "$REPO_ROOT/configs/sm8850_base.env"
 
 COMMON_DIR="${1:?Usage: $0 <common_kernel_dir>}"
+KERNEL_VARIANT="${KERNEL_VARIANT:-hyperos}"
 LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-true}"
 BETTER_NET="${BETTER_NET:-true}"
 BBG_ENABLE="${BBG_ENABLE:-true}"
@@ -27,7 +28,7 @@ apply_optional_patch() {
 
 pushd "$COMMON_DIR" >/dev/null
 
-# 1. Xiaomi SM8850 DRM clone validation bypass (mandatory)
+# 1. Xiaomi SM8850 DRM clone validation bypass (mandatory for both HyperOS & AOSP vendor_dlkm)
 echo "[+] Applying Xiaomi SM8850 DRM clone validation bypass patch..."
 if ! grep -q 'bypassing clone validation for crtc' drivers/gpu/drm/drm_atomic_helper.c; then
   patch -p1 -N -F 3 < "$REPO_ROOT/patches/xiaomi-sm8850/0001-drm-bypass-clone-validation.patch"
@@ -63,7 +64,7 @@ if [[ "$LZ4_ZSTD_ENABLE" == "true" ]]; then
   apply_optional_patch "ZSTD 1.5.7 upgrade" "$REPO_ROOT/patches/zram/002-zstd.patch"
 fi
 
-# 4. VINTF CONFIG_IP6_NF_NAT hide patch (prevents Android boot warning dialog)
+# 4. VINTF CONFIG_IP6_NF_NAT hide patch (prevents Android boot warning dialog on HyperOS & AOSP)
 if [[ "$BETTER_NET" == "true" ]]; then
   apply_optional_patch "VINTF config_data IPv6 NAT hide" "$REPO_ROOT/patches/common/0001-hide-ip6-nf-nat-vintf.patch"
 fi
@@ -76,7 +77,12 @@ else
   echo "    -> Already present upstream, skipping."
 fi
 
-# 6. Baseband-guard kernel-level partition protection
+# 6. AOSP / Custom ROM specific patches (NTSync unlock for Winlator/Proton)
+if [[ "$KERNEL_VARIANT" == "aosp" ]]; then
+  apply_optional_patch "AOSP NTSync (/dev/ntsync) unlock" "$REPO_ROOT/patches/aosp/0001-enable-ntsync-android16-6.12.patch"
+fi
+
+# 7. Baseband-guard kernel-level partition protection
 if [[ "$BBG_ENABLE" == "true" ]]; then
   echo "[+] Installing Baseband-guard..."
   curl -sSL "$BBG_SETUP_URL" | bash
@@ -93,4 +99,4 @@ fi
 find . -name '*.orig' -delete
 
 popd >/dev/null
-echo "[+] All kernel patches applied."
+echo "[+] All kernel patches applied for variant: ${KERNEL_VARIANT}."

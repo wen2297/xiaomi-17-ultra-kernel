@@ -1,12 +1,12 @@
 ### AnyKernel3 Ramdisk Mod Script
-## Xiaomi 17 Ultra (nezha) / SM8850 / HyperOS 4
+## Xiaomi 17 Ultra (nezha) / SM8850
 ## android16-6.12 GKI + MiCode popsicle-w-oss + Official KernelSU (NO SUSFS)
 ## Boot-only safe flasher with ARM64-v8a binaries (SM8850 64-bit-only compatible)
 
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=Xiaomi 17 Ultra (nezha) | SM8850 | HyperOS 4 | Official KernelSU (No SUSFS)
+kernel.string=Xiaomi 17 Ultra (nezha) | SM8850 | __VARIANT_TITLE__ | Official KernelSU (No SUSFS)
 do.devicecheck=0
 do.modules=0
 do.systemless=0
@@ -34,9 +34,10 @@ NO_MAGISK_CHECK=1;
 . tools/ak3-core.sh;
 
 ui_print "==============================================";
-ui_print " Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4)";
+ui_print " Xiaomi 17 Ultra (nezha / SM8850)";
+ui_print " Edition: __VARIANT_TITLE__";
 ui_print " android16-6.12 + MiCode popsicle-w-oss";
-ui_print " Official KernelSU (No SUSFS) + ADIOS + Re-Kernel";
+ui_print " Official KernelSU (No SUSFS) + Wi-Fi/4G Tuned";
 ui_print "==============================================";
 
 # Resolve occasional filesystem I/O latency issues
@@ -56,6 +57,6 @@ fi
 
 # Optional: auto-install bundled Nezha SM8850 Adaptive Tuner KSU module if ksud exists
 if [ -f "$AKHOME/nezha_tuner.zip" ] && [ -x "/data/adb/ksud" ]; then
-    ui_print "Installing Nezha SM8850 Adaptive Tuner v1.2.1 TW/CHT 4G (KernelSU module)...";
+    ui_print "Installing Nezha SM8850 Adaptive Tuner v1.3.0 (Wi-Fi + CHT 4G + TW Apps)...";
     /data/adb/ksud module install "$AKHOME/nezha_tuner.zip" || ui_print "Note: You can also install NezhaTuner-SM8850-KSU.zip manually in KernelSU Manager.";
 fi
