@@ -384,6 +384,8 @@ jobs:
           EOF
 
           gh release create "$TAG" \
+            -R "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
             AnyKernel3-*.zip \
             NezhaTuner-SM8850-KSU.zip \
             BUILD_INFO-*.txt \
