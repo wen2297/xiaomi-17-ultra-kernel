@@ -12,10 +12,11 @@ alongside native "bbr" and "cubic". Strictly preserves Android 16 GKI KMI:
     inflight_lo dual bounds, hi/lo bandwidth estimation, ACK aggregation
     compensation, and 5s/10s PROBE_RTT cycling.
 
-diff --git a/net/ipv4/Kconfig b/net/ipv4/Kconfig
---- a/net/ipv4/Kconfig
-+++ b/net/ipv4/Kconfig
-@@ -664,6 +664,17 @@ config TCP_CONG_CDG
+diff -ruN a/net/ipv4/Kconfig b/net/ipv4/Kconfig
+--- a/net/ipv4/Kconfig	2026-12-15 12:21:54.982864664 +0000
++++ b/net/ipv4/Kconfig	2026-12-15 12:21:54.984146919 +0000
+@@ -664,6 +664,16 @@
+ 	    delay gradients." In Networking 2011. Preprint:
  	    http://caia.swin.edu.au/cv/dahayes/content/networking2011-cdg-preprint.pdf
  
 +config TCP_CONG_BBR3
@@ -31,7 +32,7 @@ diff --git a/net/ipv4/Kconfig b/net/ipv4/Kconfig
  config TCP_CONG_BBR
  	tristate "BBR TCP"
  	default n
-@@ -726,6 +737,9 @@ choice
+@@ -726,6 +736,9 @@
  	config DEFAULT_CDG
  		bool "CDG" if TCP_CONG_CDG=y
  
@@ -41,7 +42,7 @@ diff --git a/net/ipv4/Kconfig b/net/ipv4/Kconfig
  	config DEFAULT_BBR
  		bool "BBR" if TCP_CONG_BBR=y
  
-@@ -755,6 +769,7 @@ config DEFAULT_TCP_CONG
+@@ -755,6 +768,7 @@
  	default "reno" if DEFAULT_RENO
  	default "dctcp" if DEFAULT_DCTCP
  	default "cdg" if DEFAULT_CDG
@@ -49,21 +50,21 @@ diff --git a/net/ipv4/Kconfig b/net/ipv4/Kconfig
  	default "bbr" if DEFAULT_BBR
  	default "brutal" if DEFAULT_BRUTAL
  	default "cubic"
-diff --git a/net/ipv4/Makefile b/net/ipv4/Makefile
---- a/net/ipv4/Makefile
-+++ b/net/ipv4/Makefile
-@@ -44,6 +44,7 @@ obj-$(CONFIG_INET_TCP_DIAG) += tcp_diag.o
+diff -ruN a/net/ipv4/Makefile b/net/ipv4/Makefile
+--- a/net/ipv4/Makefile	2026-12-15 12:21:54.983678563 +0000
++++ b/net/ipv4/Makefile	2026-12-15 12:21:54.984499818 +0000
+@@ -44,6 +44,7 @@
+ obj-$(CONFIG_INET_TCP_DIAG) += tcp_diag.o
  obj-$(CONFIG_INET_UDP_DIAG) += udp_diag.o
  obj-$(CONFIG_INET_RAW_DIAG) += raw_diag.o
 +obj-$(CONFIG_TCP_CONG_BBR3) += tcp_bbr3.o
  obj-$(CONFIG_TCP_CONG_BBR) += tcp_bbr.o
  obj-$(CONFIG_TCP_CONG_BRUTAL) += tcp_brutal.o
  obj-$(CONFIG_TCP_CONG_BIC) += tcp_bic.o
-diff --git a/net/ipv4/tcp_bbr3.c b/net/ipv4/tcp_bbr3.c
-new file mode 100644
---- /dev/null
-+++ b/net/ipv4/tcp_bbr3.c
-@@ -0,0 +1,646 @@
+diff -ruN a/net/ipv4/tcp_bbr3.c b/net/ipv4/tcp_bbr3.c
+--- a/net/ipv4/tcp_bbr3.c	1970-01-01 00:00:00.000000000 +0000
++++ b/net/ipv4/tcp_bbr3.c	2026-12-15 12:21:54.984739837 +0000
+@@ -0,0 +1,874 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * BBRv3 (Bottleneck Bandwidth and Round-trip propagation time v3)
