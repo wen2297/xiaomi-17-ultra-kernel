@@ -327,7 +327,7 @@ jobs:
 
           if [[ -f "$COMMON_DIR/gki/aarch64/afdo/kernel.afdo" ]]; then
             echo "[+] Passing official GKI AutoFDO profile to ThinLTO build..."
-            MAKE_BASE_ARGS+=(CLANG_AUTOFDO_PROFILE="gki/aarch64/afdo/kernel.afdo")
+            MAKE_BASE_ARGS+=(CLANG_AUTOFDO_PROFILE="$COMMON_DIR/gki/aarch64/afdo/kernel.afdo")
           fi
 
           make "${MAKE_BASE_ARGS[@]}" CC="$REAL_CLANG" gki_defconfig
