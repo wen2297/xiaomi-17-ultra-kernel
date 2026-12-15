@@ -4,7 +4,7 @@ MODDIR="${0%/*}"
 CFG_DIR="/data/adb/nezha_tuner"
 CFG_FILE="$CFG_DIR/config.env"
 STATUS_FILE="$CFG_DIR/status.log"
-PID_FILE="$CFG_DIR/daemon.pid"
+FIFO_PATH="$CFG_DIR/events.fifo"
 TOUCHCTL="$MODDIR/bin/nezha_touchctl"
 
 mkdir -p "$CFG_DIR"
@@ -18,7 +18,7 @@ case "$CUR" in
     game)        NEXT="weak_signal" ; LABEL="弱訊號救援檔（Westwood + FQ_CODEL，捷運/地下室專用）" ;;
     weak_signal) NEXT="crowded"     ; LABEL="擁擠基地台救援檔（BBRv3 + CAKE，人潮/跨年/演唱會專用）" ;;
     crowded)     NEXT="daily"       ; LABEL="強制日常省電平衡模式（CUBIC + FQ_CODEL + 原廠 ADPF）" ;;
-    *)           NEXT="auto"        ; LABEL="事件驅動智慧自動模式（logcat events 即時感知）" ;;
+    *)           NEXT="auto"        ; LABEL="事件驅動智慧自動模式（FIFO 事件即時感知）" ;;
 esac
 
 if [ -f "$CFG_FILE" ] && grep -q '^MODE=' "$CFG_FILE"; then
@@ -27,10 +27,9 @@ else
     printf 'MODE=%s\n' "$NEXT" >> "$CFG_FILE"
 fi
 
-# Notify running daemon for instant reload
-if [ -f "$PID_FILE" ]; then
-    DPID="$(cat "$PID_FILE" 2>/dev/null)"
-    [ -n "$DPID" ] && kill -USR1 "$DPID" 2>/dev/null || true
+# Non-blocking FIFO wake-up so daemon reloads within 100ms without ever hanging
+if [ -p "$FIFO_PATH" ]; then
+    timeout 1 sh -c 'printf "RELOAD\n" > "$1"' _ "$FIFO_PATH" 2>/dev/null || true
 fi
 
 echo "=============================================="
@@ -39,7 +38,7 @@ echo " 模式已切換為: $NEXT"
 echo " 說明: $LABEL"
 echo "=============================================="
 echo "（可於 KernelSU Manager 開啟 WebUI 面板微調全部開關）"
-sleep 2
+sleep 1
 if [ -f "$STATUS_FILE" ]; then
     echo ""
     echo "--- 即時狀態儀表 ---"

@@ -138,11 +138,11 @@
     });
 
     const payload = lines.join("\\n") + "\\n";
-    const cmd = `mkdir -p /data/adb/nezha_tuner && printf '${payload}' > "${CFG_FILE}" && if [ -f "${PID_FILE}" ]; then kill -USR1 "$(cat "${PID_FILE}")" 2>/dev/null || true; fi`;
+    const cmd = `mkdir -p /data/adb/nezha_tuner && printf '${payload}' > "${CFG_FILE}" && if [ -p /data/adb/nezha_tuner/events.fifo ]; then timeout 1 sh -c 'printf "RELOAD\\n" > /data/adb/nezha_tuner/events.fifo' 2>/dev/null || true; fi`;
     try {
       await ksuExec(cmd);
       showToast("設定已儲存並即時生效");
-      setTimeout(loadAll, 800);
+      setTimeout(loadAll, 400);
     } catch (e) {
       showToast("寫入失敗：" + e.message);
     }

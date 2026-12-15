@@ -121,7 +121,19 @@ if [[ "$BBG_ENABLE" == "true" ]]; then
     echo 'obj-$(CONFIG_BBG) += baseband-guard/' >> security/Makefile
   fi
   if ! grep -q 'security/baseband-guard/Kconfig' security/Kconfig; then
-    sed -i '/endmenu/i\source "security/baseband-guard/Kconfig"' security/Kconfig
+    if grep -q 'source "security/landlock/Kconfig"' security/Kconfig; then
+      sed -i '/source "security\/landlock\/Kconfig"/a source "security/baseband-guard/Kconfig"' security/Kconfig
+    else
+      awk '
+        { lines[NR] = $0; if ($0 ~ /^endmenu$/) last = NR }
+        END {
+          for (i = 1; i <= NR; i++) {
+            if (i == last) print "source \"security/baseband-guard/Kconfig\""
+            print lines[i]
+          }
+        }
+      ' security/Kconfig > security/Kconfig.tmp && mv security/Kconfig.tmp security/Kconfig
+    fi
   fi
   sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
   rm -rf "$BBG_SRC"

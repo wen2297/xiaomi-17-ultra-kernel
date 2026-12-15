@@ -32,7 +32,13 @@ fi
 
 IMAGE="$OUT_DIR/arch/arm64/boot/Image"
 DOT_CONFIG="$OUT_DIR/.config"
-SYMVERS="$OUT_DIR/Module.symvers"
+if [[ -f "$OUT_DIR/vmlinux.symvers" ]]; then
+  SYMVERS="$OUT_DIR/vmlinux.symvers"
+elif [[ -f "$OUT_DIR/Module.symvers" ]]; then
+  SYMVERS="$OUT_DIR/Module.symvers"
+else
+  SYMVERS=""
+fi
 
 if [[ ! -f "$IMAGE" ]]; then
   echo "[ERROR] Compiled kernel Image not found: $IMAGE" >&2
@@ -137,17 +143,18 @@ for forbidden in \
   fi
 done
 
-# 6. KMI / Module.symvers integrity gate (and stgdiff if available)
-if [[ -f "$SYMVERS" ]]; then
+# 6. KMI / vmlinux.symvers (or Module.symvers) integrity gate (and stgdiff if available)
+if [[ -n "$SYMVERS" && -f "$SYMVERS" ]]; then
+  SYMVERS_NAME="$(basename "$SYMVERS")"
   SYM_COUNT="$(wc -l < "$SYMVERS")"
-  echo "    Module.symvers exported symbols: ${SYM_COUNT}"
+  echo "    ${SYMVERS_NAME} exported symbols: ${SYM_COUNT}"
   if (( SYM_COUNT < 1000 )); then
-    echo "[ERROR] Module.symvers appears truncated (${SYM_COUNT} symbols)!" >&2
+    echo "[ERROR] ${SYMVERS_NAME} appears truncated (${SYM_COUNT} symbols)!" >&2
     exit 1
   fi
   for kmi_sym in tcp_register_congestion_control tcp_unregister_congestion_control drm_atomic_helper_check_modeset; do
     if ! awk '{print $2}' "$SYMVERS" | grep -Fxq "$kmi_sym"; then
-      echo "[ERROR] Core KMI symbol '${kmi_sym}' missing from Module.symvers!" >&2
+      echo "[ERROR] Core KMI symbol '${kmi_sym}' missing from ${SYMVERS_NAME}!" >&2
       exit 1
     fi
   done
@@ -156,7 +163,7 @@ if [[ -f "$SYMVERS" ]]; then
     stgdiff --stg "$WORKDIR/common/android/abi_gki_aarch64.stg" "$OUT_DIR/vmlinux.stg" --format small
   fi
 else
-  echo "[ERROR] Module.symvers not generated in $OUT_DIR!" >&2
+  echo "[ERROR] Neither vmlinux.symvers nor Module.symvers was generated in $OUT_DIR!" >&2
   exit 1
 fi
 

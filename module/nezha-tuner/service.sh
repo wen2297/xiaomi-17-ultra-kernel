@@ -4,6 +4,7 @@ MODDIR="${0%/*}"
 CFG_DIR="/data/adb/nezha_tuner"
 GUARD_FILE="$CFG_DIR/boot_guard"
 PID_FILE="$CFG_DIR/daemon.pid"
+CHILD_PIDS_FILE="$CFG_DIR/child.pids"
 
 mkdir -p "$CFG_DIR"
 
@@ -30,13 +31,20 @@ fi
 NEXT_CNT=$((FAIL_CNT + 1))
 printf '%s\n' "$NEXT_CNT" > "$GUARD_FILE"
 
-# Kill any stale daemon instance
+# Clean up any stale daemon AND its child processes (logcat / heartbeat)
+if [ -f "$CHILD_PIDS_FILE" ]; then
+    while IFS= read -r cpid; do
+        [ -n "$cpid" ] && kill "$cpid" 2>/dev/null || true
+    done < "$CHILD_PIDS_FILE"
+    rm -f "$CHILD_PIDS_FILE"
+fi
 if [ -f "$PID_FILE" ]; then
     OLD_PID="$(cat "$PID_FILE" 2>/dev/null)"
     [ -n "$OLD_PID" ] && kill "$OLD_PID" 2>/dev/null || true
+    rm -f "$PID_FILE"
 fi
 
-# Start event-driven NezhaTuner v2.0 daemon
+# Start FIFO event-driven NezhaTuner v2.0 daemon
 nohup /system/bin/sh "$MODDIR/nezha-tunerd.sh" >/dev/null 2>&1 &
 
 # Background 60-second stability confirmation clears boot_guard counter

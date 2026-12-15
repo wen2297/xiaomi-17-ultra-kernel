@@ -1,11 +1,9 @@
 #!/system/bin/sh
-# Nezha SM8850 Adaptive Tuner Daemon v2.0.0 (Event-Driven Route B+)
-# - logcat -b events (wm_set_resumed_activity + screen_toggled) replaces dumpsys polling
-# - Zero contention with Qualcomm Perf HAL / ADPF / LTPO / mi_thermald / PowerKeeper
-# - KMI-Safe BBRv3 auto-detect + RPS (0x3f) + RFS (32768) + rescue profiles
-# - UFS 4.1 dynamic path probe (soc/ & soc@0/) + RAM-aware MGLRU min_ttl_ms
-# - nezha-w-oss calibrated touchctl (300Hz / wet / edge) with Game Turbo yield
-# - Safe hardware probes: mi_disp (HBM/CABC/DC), focus_ring_bridge, battery charge limit
+# Nezha SM8850 Adaptive Tuner Daemon v2.0.0 (FIFO Event-Driven Route B+)
+# - Named pipe (events.fifo) + exec 3<> avoids subshell variable loss & SIGUSR1 races
+# - Zero screen-off wakeups when not charging (45s TICK skipped in deep sleep)
+# - Caches & restores stock core_ctl/min_cpus & TCP thresholds on game exit / sleep
+# - Delta-only state caching for network qdisc, Wi-Fi powersave, touch, mi_disp, ring, charge
 
 MODDIR="${0%/*}"
 CFG_DIR="/data/adb/nezha_tuner"
@@ -17,6 +15,8 @@ TW_APPS_FILE="$CFG_DIR/tw_apps.list"
 STATUS_FILE="$CFG_DIR/status.log"
 GUARD_FILE="$CFG_DIR/boot_guard"
 PID_FILE="$CFG_DIR/daemon.pid"
+CHILD_PIDS_FILE="$CFG_DIR/child.pids"
+FIFO_PATH="$CFG_DIR/events.fifo"
 TOUCHCTL="$MODDIR/bin/nezha_touchctl"
 
 mkdir -p "$CFG_DIR"
@@ -27,8 +27,12 @@ printf '%s\n' "$$" > "$PID_FILE"
 [ -f "$VIDEOS_FILE" ] || cp -f "$MODDIR/videos.list" "$VIDEOS_FILE" 2>/dev/null
 [ -f "$TW_APPS_FILE" ] || cp -f "$MODDIR/tw_apps.list" "$TW_APPS_FILE" 2>/dev/null
 
-# Fast sysfs/procfs writer (no redundant chmod per call)
+# Safe sysfs/procfs writer: chmod 644 only when file exists and is not writable
 w() {
+    [ -e "$1" ] || return 0
+    if [ ! -w "$1" ]; then
+        chmod 644 "$1" 2>/dev/null || true
+    fi
     [ -w "$1" ] && printf '%s\n' "$2" > "$1" 2>/dev/null || true
 }
 
@@ -73,7 +77,7 @@ for cand in \
     fi
 done
 
-# Compute RAM-aware MGLRU min_ttl_ms (12GB -> 1000ms, 16GB+ -> 1500ms, never 2500ms)
+# Compute RAM-aware MGLRU min_ttl_ms (12GB -> 1000ms, 16GB+ -> 1500ms)
 MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)"
 if [ -n "$MEM_KB" ] && [ "$MEM_KB" -ge 14500000 ]; then
     MGLRU_TTL_MS="1500"
@@ -81,7 +85,7 @@ else
     MGLRU_TTL_MS="1000"
 fi
 
-# Safe probe: mi_disp sysfs path (nezha-w-oss mi_disp_sysfs.c -> /sys/class/mi_display/disp-DSI-0/disp_param)
+# Safe probe: mi_disp sysfs path (nezha-w-oss mi_disp_sysfs.c)
 MI_DISP_PARAM=""
 MI_DISP_PANEL=""
 for d in /sys/class/mi_display/disp-DSI-0 /sys/class/mi_display/disp-DSI-1; do
@@ -119,26 +123,29 @@ for cn in \
     /sys/class/qcom-battery/input_suspend \
     /sys/class/power_supply/battery/input_suspend \
     /sys/class/power_supply/usb/input_suspend; do
-    if [ -w "$cn" ]; then
+    if [ -e "$cn" ]; then
         CHARGE_NODE="$cn"
         CHARGE_NODE_TYPE="input_suspend"
         break
     fi
 done
-if [ -z "$CHARGE_NODE" ] && [ -w /sys/class/power_supply/battery/charging_enabled ]; then
+if [ -z "$CHARGE_NODE" ] && [ -e /sys/class/power_supply/battery/charging_enabled ]; then
     CHARGE_NODE="/sys/class/power_supply/battery/charging_enabled"
     CHARGE_NODE_TYPE="charging_enabled"
 fi
 
-# Read battery temperature in tenths of degC (e.g. 385 = 38.5C)
 get_batt_temp_deci() {
-    t="$(cat /sys/class/power_supply/battery/temp 2>/dev/null | tr -dc '0-9-')"
+    t="$(tr -dc '0-9-' < /sys/class/power_supply/battery/temp 2>/dev/null)"
     [ -n "$t" ] && printf '%s' "$t" || printf '0'
 }
 
 get_batt_cap() {
-    c="$(cat /sys/class/power_supply/battery/capacity 2>/dev/null | tr -dc '0-9')"
+    c="$(tr -dc '0-9' < /sys/class/power_supply/battery/capacity 2>/dev/null)"
     [ -n "$c" ] && printf '%s' "$c" || printf '50'
+}
+
+get_batt_status() {
+    tr -d ' \r\n' < /sys/class/power_supply/battery/status 2>/dev/null || printf 'Unknown'
 }
 
 # Load unified WebUI config.env with safe defaults
@@ -175,10 +182,16 @@ load_config() {
     fi
 }
 
-# Apply RPS (cpu0-5 = 0x3f) + RFS (32768 flow entries) + live qdisc
+# Delta-cached network stack: only re-apply tc qdisc when qdisc or cong actually changes
+LAST_QDISC=""
+LAST_CONG=""
 apply_net_stack() {
     qdisc="$1"
     cong="$2"
+
+    if [ "$qdisc" = "$LAST_QDISC" ] && [ "$cong" = "$LAST_CONG" ]; then
+        return 0
+    fi
 
     w /proc/sys/net/core/default_qdisc "$qdisc"
     w /proc/sys/net/ipv4/tcp_congestion_control "$cong"
@@ -189,7 +202,6 @@ apply_net_stack() {
         iface="${devpath##*/}"
         state="$(cat "$devpath/operstate" 2>/dev/null)"
 
-        # Count RX queues to divide RFS flow table evenly
         qcnt=0
         for rps in "$devpath"/queues/rx-*/rps_cpus; do
             [ -e "$rps" ] && qcnt=$((qcnt + 1))
@@ -209,6 +221,35 @@ apply_net_stack() {
             fi
         fi
     done
+
+    LAST_QDISC="$qdisc"
+    LAST_CONG="$cong"
+}
+
+# Delta-cached Wi-Fi power-save toggle across active wlan* interfaces
+LAST_WIFI_PS=""
+set_wifi_powersave() {
+    ps_mode="$1" # "on" or "off"
+    [ "$ps_mode" = "$LAST_WIFI_PS" ] && return 0
+
+    for devpath in /sys/class/net/wlan*; do
+        [ -d "$devpath" ] || continue
+        iface="${devpath##*/}"
+        state="$(cat "$devpath/operstate" 2>/dev/null)"
+        [ "$state" = "up" ] || [ "$state" = "unknown" ] || continue
+
+        if command -v iw >/dev/null 2>&1; then
+            iw dev "$iface" set power_save "$ps_mode" >/dev/null 2>&1 || true
+        fi
+        if command -v wpa_cli >/dev/null 2>&1; then
+            if [ "$ps_mode" = "off" ]; then
+                wpa_cli -i "$iface" driver SETPOWERMODE 0 >/dev/null 2>&1 || true
+            else
+                wpa_cli -i "$iface" driver SETPOWERMODE 1 >/dev/null 2>&1 || true
+            fi
+        fi
+    done
+    LAST_WIFI_PS="$ps_mode"
 }
 
 # Check if HyperOS Game Turbo is actively controlling touch IC
@@ -217,21 +258,29 @@ is_game_turbo_active() {
     [ "$(getprop persist.sys.miui.game.mode 2>/dev/null)" = "1" ]
 }
 
-# Apply nezha-w-oss calibrated touch controls (yielding when Game Turbo owns touch)
+# Delta-cached touch controls: avoids daily->300 reset-bounce on app switches
+LAST_TOUCH_SIG=""
 apply_touch_controls() {
     prof="$1"
     [ -x "$TOUCHCTL" ] || return 0
 
     if is_game_turbo_active; then
         TOUCH_OWNER="hyperos_game_turbo"
+        LAST_TOUCH_SIG="game_turbo"
         return 0
     fi
     TOUCH_OWNER="nezha_touchctl"
 
+    sig="${prof}|${TOUCH_RATE}|${TOUCH_WET}|${TOUCH_EDGE}"
+    [ "$sig" = "$LAST_TOUCH_SIG" ] && return 0
+
     if [ "$prof" = "game" ]; then
         "$TOUCHCTL" game >/dev/null 2>&1 || true
     else
-        "$TOUCHCTL" daily >/dev/null 2>&1 || true
+        # Only reset game mode if leaving game or not locking 300Hz
+        case "$LAST_TOUCH_SIG" in
+            game\|*|"") "$TOUCHCTL" daily >/dev/null 2>&1 || true ;;
+        esac
         case "$TOUCH_RATE" in
             300|eco|auto) "$TOUCHCTL" rate "$TOUCH_RATE" >/dev/null 2>&1 || true ;;
         esac
@@ -239,15 +288,17 @@ apply_touch_controls() {
 
     "$TOUCHCTL" wet "$TOUCH_WET" >/dev/null 2>&1 || true
     "$TOUCHCTL" edge "$TOUCH_EDGE" >/dev/null 2>&1 || true
+    LAST_TOUCH_SIG="$sig"
 }
 
-# Safe mi_disp controls (decimal "<feature_id> <val>" per nezha-w-oss mi_disp_sysfs.c)
-# DISP_FEATURE_HBM=1, DISP_FEATURE_DC=8, DISP_FEATURE_CABC=28
+# Delta-cached mi_disp controls: never writes 0 when feature was never enabled
+LAST_DISP_HBM="0"
+LAST_DISP_CABC="0"
+LAST_DISP_DC="0"
 apply_display_controls() {
     temp_deci="$1"
     [ -n "$MI_DISP_PARAM" ] || return 0
 
-    # Thermal safety: force HBM off above 42.0C (420 deci-C)
     eff_hbm="$DISP_HBM"
     if [ "$eff_hbm" = "1" ] && [ "$temp_deci" -ge 420 ]; then
         eff_hbm="0"
@@ -256,31 +307,47 @@ apply_display_controls() {
         HBM_THROTTLED="0"
     fi
 
-    w "$MI_DISP_PARAM" "1 ${eff_hbm}"
-    w "$MI_DISP_PARAM" "28 ${DISP_CABC}"
-    w "$MI_DISP_PARAM" "8 ${DISP_DC}"
+    if [ "$eff_hbm" != "$LAST_DISP_HBM" ]; then
+        w "$MI_DISP_PARAM" "1 ${eff_hbm}"
+        LAST_DISP_HBM="$eff_hbm"
+    fi
+    if [ "$DISP_CABC" != "$LAST_DISP_CABC" ]; then
+        w "$MI_DISP_PARAM" "28 ${DISP_CABC}"
+        LAST_DISP_CABC="$DISP_CABC"
+    fi
+    if [ "$DISP_DC" != "$LAST_DISP_DC" ]; then
+        w "$MI_DISP_PARAM" "8 ${DISP_DC}"
+        LAST_DISP_DC="$DISP_DC"
+    fi
 }
 
-# Safe Leica focus_ring_bridge control (auto-restore native stepless zoom in MiuiCamera)
+# Delta-cached Leica focus_ring_bridge control (auto-restore native zoom in MiuiCamera)
+LAST_FOCUS_RING="native"
 apply_focus_ring_control() {
     fg="$1"
     [ -n "$FOCUS_RING_NODE" ] || return 0
 
+    want_ring="native"
     case "$fg" in
         com.android.camera|com.miui.camera|com.xiaomi.camera*)
-            w "$FOCUS_RING_NODE" "native"
+            want_ring="native"
             ;;
         *)
             case "$FOCUS_RING_MODE" in
-                scroll|volume|brightness) w "$FOCUS_RING_NODE" "$FOCUS_RING_MODE" ;;
-                *)                        w "$FOCUS_RING_NODE" "native" ;;
+                scroll|volume|brightness) want_ring="$FOCUS_RING_MODE" ;;
+                *)                        want_ring="native" ;;
             esac
             ;;
     esac
+
+    if [ "$want_ring" != "$LAST_FOCUS_RING" ]; then
+        w "$FOCUS_RING_NODE" "$want_ring"
+        LAST_FOCUS_RING="$want_ring"
+    fi
 }
 
-# Safe battery charge limit (e.g. 80%) & bypass charging control
-CHARGE_SUSPENDED="0"
+# Delta-cached battery charge limit & bypass control (never writes 0 if never engaged)
+LAST_CHARGE_SUSPENDED="0"
 apply_charge_control() {
     [ -n "$CHARGE_NODE" ] || return 0
     cap="$(get_batt_cap)"
@@ -295,30 +362,45 @@ apply_charge_control() {
         elif [ "$cap" -le "$resume_thresh" ]; then
             want_suspend="0"
         else
-            want_suspend="$CHARGE_SUSPENDED"
+            want_suspend="$LAST_CHARGE_SUSPENDED"
         fi
     fi
 
-    if [ "$CHARGE_NODE_TYPE" = "input_suspend" ]; then
-        w "$CHARGE_NODE" "$want_suspend"
-    elif [ "$CHARGE_NODE_TYPE" = "charging_enabled" ]; then
-        if [ "$want_suspend" = "1" ]; then
-            w "$CHARGE_NODE" "0"
-        else
-            w "$CHARGE_NODE" "1"
+    if [ "$want_suspend" != "$LAST_CHARGE_SUSPENDED" ]; then
+        if [ "$CHARGE_NODE_TYPE" = "input_suspend" ]; then
+            w "$CHARGE_NODE" "$want_suspend"
+        elif [ "$CHARGE_NODE_TYPE" = "charging_enabled" ]; then
+            if [ "$want_suspend" = "1" ]; then
+                w "$CHARGE_NODE" "0"
+            else
+                w "$CHARGE_NODE" "1"
+            fi
         fi
+        LAST_CHARGE_SUSPENDED="$want_suspend"
     fi
-    CHARGE_SUSPENDED="$want_suspend"
 }
 
-# One-time boot baseline (preserve native Qualcomm cpuidle, mi_thermald & PowerKeeper)
+# One-time boot baseline + cache stock core_ctl & TCP values for clean restoration
+ORIG_CPU0_MIN="0"
+ORIG_CPU6_MIN="0"
+ORIG_NOTSENT_LOWAT="131072"
+ORIG_LIMIT_OUT="262144"
+
 apply_common_baseline() {
-    # Kernel logging/tracing overhead reduction
+    # Cache stock defaults BEFORE any game profile ever modifies them
+    val="$(tr -dc '0-9' < /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 2>/dev/null)"
+    [ -n "$val" ] && ORIG_CPU0_MIN="$val"
+    val="$(tr -dc '0-9' < /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 2>/dev/null)"
+    [ -n "$val" ] && ORIG_CPU6_MIN="$val"
+    val="$(tr -dc '0-9' < /proc/sys/net/ipv4/tcp_notsent_lowat 2>/dev/null)"
+    [ -n "$val" ] && ORIG_NOTSENT_LOWAT="$val"
+    val="$(tr -dc '0-9' < /proc/sys/net/ipv4/tcp_limit_output_bytes 2>/dev/null)"
+    [ -n "$val" ] && ORIG_LIMIT_OUT="$val"
+
     w /proc/sys/kernel/sched_schedstats 0
     w /proc/sys/kernel/printk_devkmsg off
     w /sys/kernel/tracing/tracing_on 0
 
-    # Anti-stutter VM & RAM-aware MGLRU working-set protection
     w /proc/sys/vm/page-cluster 0
     w /proc/sys/vm/stat_interval 15
     w /proc/sys/vm/compaction_proactiveness 0
@@ -326,7 +408,6 @@ apply_common_baseline() {
     w /proc/sys/vm/watermark_scale_factor 40
     w /sys/kernel/mm/lru_gen/min_ttl_ms "$MGLRU_TTL_MS"
 
-    # SM8850 UFS 4.1 dynamic controller power saving
     if [ -n "$UFS_DIR" ]; then
         w "$UFS_DIR/clkgate_enable" 1
         w "$UFS_DIR/clkscale_enable" 1
@@ -339,7 +420,6 @@ apply_common_baseline() {
         w "$blk/queue/add_random" 0
     done
 
-    # Conservative, proven TCP/UDP/IPv6 baseline (Chunghwa 4G LTE + Wi-Fi 6/7)
     w /proc/sys/net/core/rmem_default 524288
     w /proc/sys/net/core/wmem_default 524288
     w /proc/sys/net/ipv4/udp_rmem_min 16384
@@ -368,21 +448,29 @@ apply_common_baseline() {
     w /proc/sys/net/core/wmem_max 2097152
 }
 
-# Screen-off deep sleep profile (only place we constrain background aggressively)
+restore_stock_core_and_tcp() {
+    w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus "$ORIG_CPU0_MIN"
+    w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus "$ORIG_CPU6_MIN"
+    w /proc/sys/net/ipv4/tcp_notsent_lowat "$ORIG_NOTSENT_LOWAT"
+    w /proc/sys/net/ipv4/tcp_limit_output_bytes "$ORIG_LIMIT_OUT"
+}
+
+# Screen-off deep sleep profile: restores stock core_ctl/TCP & enables Wi-Fi powersave
 apply_sleep_profile() {
+    restore_stock_core_and_tcp
     w /sys/module/workqueue/parameters/power_efficient Y
     [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 5000
     w_uclamp background cpu.uclamp.max 15
     w_uclamp system-background cpu.uclamp.max 15
     apply_net_stack fq_codel cubic
+    set_wifi_powersave on
     apply_touch_controls daily
 }
 
-# Screen-on Daily / Video / TW Eco profile:
-# Hands top-app/walt/core_ctl back to Qualcomm Perf HAL, ADPF & LTPO!
-# Only gently caps background cgroups and tunes network/UFS/MGLRU.
+# Screen-on Daily profile: hands top-app/walt/core_ctl back to Qualcomm Perf HAL / ADPF / LTPO
 apply_daily_profile() {
     net_override="$1"
+    restore_stock_core_and_tcp
     w /sys/module/workqueue/parameters/power_efficient Y
     [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 5000
     w /sys/kernel/mm/lru_gen/min_ttl_ms "$MGLRU_TTL_MS"
@@ -390,24 +478,19 @@ apply_daily_profile() {
     w_uclamp system-background cpu.uclamp.max 30
 
     case "$net_override" in
-        weak_signal)
-            apply_net_stack fq_codel westwood
-            ;;
-        crowded)
-            apply_net_stack cake "$BBR_ALGO"
-            ;;
-        *)
-            apply_net_stack fq_codel cubic
-            ;;
+        weak_signal) apply_net_stack fq_codel westwood ;;
+        crowded)     apply_net_stack cake "$BBR_ALGO" ;;
+        *)           apply_net_stack fq_codel cubic ;;
     esac
     w /proc/sys/net/ipv4/tcp_ecn 2
     w /proc/sys/net/ipv4/tcp_autocorking 1
+    set_wifi_powersave on
     apply_touch_controls daily
 }
 
-# Game profile with light/mid vs heavy 3D core tiering + thermal step-down (>41.5C)
+# Game profile: core tiering + >41.5C thermal step-down + Wi-Fi zero-sleep
 apply_game_profile() {
-    game_tier="$1"    # "light" or "heavy"
+    game_tier="$1"
     temp_deci="$2"
     net_override="$3"
 
@@ -416,7 +499,6 @@ apply_game_profile() {
     w_uclamp background cpu.uclamp.max 20
     w_uclamp system-background cpu.uclamp.max 20
 
-    # Thermal protection: above 41.5C (415 deci-C), step down Prime cores smoothly
     if [ "$temp_deci" -ge 415 ]; then
         w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 4
         w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 0
@@ -426,7 +508,6 @@ apply_game_profile() {
         w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 2
         THERMAL_STATE="heavy_full"
     else
-        # Light/mid games (e.g. 全明星街球派對 / 傳說對決): cap Prime cores for cool thermals
         w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 4
         w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 1
         THERMAL_STATE="light_capped"
@@ -441,6 +522,7 @@ apply_game_profile() {
     w /proc/sys/net/ipv4/tcp_autocorking 0
     w /proc/sys/net/ipv4/tcp_notsent_lowat 16384
     w /proc/sys/net/ipv4/tcp_limit_output_bytes 131072
+    set_wifi_powersave off
     apply_touch_controls game
 }
 
@@ -449,7 +531,7 @@ write_status() {
     TEMP_DECI="$(get_batt_temp_deci)"
     TEMP_C="$((TEMP_DECI / 10)).$(( (TEMP_DECI < 0 ? -TEMP_DECI : TEMP_DECI) % 10 ))"
     BATT_CAP="$(get_batt_cap)"
-    GUARD_VAL="$(cat "$GUARD_FILE" 2>/dev/null | tr -dc '0-9')"
+    GUARD_VAL="$(tr -dc '0-9' < "$GUARD_FILE" 2>/dev/null)"
     [ -z "$GUARD_VAL" ] && GUARD_VAL="0"
 
     PANEL_STR="n/a"
@@ -470,6 +552,7 @@ write_status() {
         echo "tcp_cong=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo n/a)"
         echo "bbr_algo=$BBR_ALGO"
         echo "default_qdisc=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null || echo n/a)"
+        echo "wifi_powersave=${LAST_WIFI_PS:-n/a}"
         echo "rfs_entries=$(cat /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || echo n/a)"
         echo "cpuidle_gov=$(cat /sys/devices/system/cpu/cpuidle/current_governor 2>/dev/null || echo n/a)"
         echo "mglru_min_ttl_ms=$(cat /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null || echo n/a)"
@@ -481,12 +564,11 @@ write_status() {
         echo "hbm_throttled=${HBM_THROTTLED:-0}"
         echo "focus_ring_state=$FOCUS_RING_STATE"
         echo "charge_control=$( [ -n "$CHARGE_NODE" ] && echo "$CHARGE_NODE_TYPE" || echo unsupported )"
-        echo "charge_suspended=$CHARGE_SUSPENDED"
+        echo "charge_suspended=$LAST_CHARGE_SUSPENDED"
         echo "boot_guard=$GUARD_VAL"
     } > "$STATUS_FILE"
 }
 
-# Re-evaluate active profile & hardware controls (called on event, timer, or SIGUSR1)
 reconcile_state() {
     load_config
     temp_deci="$(get_batt_temp_deci)"
@@ -500,8 +582,8 @@ reconcile_state() {
             CURRENT_REASON="screen_off"
             THERMAL_STATE="sleep"
             apply_sleep_profile
+            write_status
         fi
-        write_status
         return 0
     fi
 
@@ -561,12 +643,66 @@ reconcile_state() {
     write_status
 }
 
-# Handle SIGUSR1 from WebUI / action.sh for immediate reload
-RELOAD_FLAG=0
-on_usr1() {
-    RELOAD_FLAG=1
+# Lightweight TICK handler (45s): zero wakeup in deep sleep unless charging
+handle_tick() {
+    if [ "$SCREEN_ON" = "0" ]; then
+        bstat="$(get_batt_status)"
+        case "$bstat" in
+            Charging|Full) apply_charge_control ;;
+            *)             return 0 ;;
+        esac
+        return 0
+    fi
+
+    temp_deci="$(get_batt_temp_deci)"
+    prev_hbm="$LAST_DISP_HBM"
+    prev_chg="$LAST_CHARGE_SUSPENDED"
+    prev_therm="$THERMAL_STATE"
+
+    apply_charge_control
+    apply_display_controls "$temp_deci"
+
+    # Re-evaluate game thermal step-down if temperature crosses 41.5C
+    if [ "$CURRENT_PROFILE" = "game_heavy" ] || [ "$CURRENT_PROFILE" = "game_light" ]; then
+        if [ "$temp_deci" -ge 415 ] && [ "$THERMAL_STATE" != "step_down" ]; then
+            w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 4
+            w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 0
+            THERMAL_STATE="step_down"
+        elif [ "$temp_deci" -lt 400 ] && [ "$THERMAL_STATE" = "step_down" ]; then
+            if [ "$CURRENT_PROFILE" = "game_heavy" ]; then
+                w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 6
+                w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 2
+                THERMAL_STATE="heavy_full"
+            else
+                w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 4
+                w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 1
+                THERMAL_STATE="light_capped"
+            fi
+        fi
+    fi
+
+    if [ "$LAST_DISP_HBM" != "$prev_hbm" ] || \
+       [ "$LAST_CHARGE_SUSPENDED" != "$prev_chg" ] || \
+       [ "$THERMAL_STATE" != "$prev_therm" ]; then
+        write_status
+    fi
 }
-trap on_usr1 USR1
+
+# Setup named pipe (FIFO) and background producers with clean teardown
+rm -f "$FIFO_PATH"
+mkfifo "$FIFO_PATH"
+chmod 600 "$FIFO_PATH"
+exec 3<>"$FIFO_PATH"
+
+LOGCAT_WRITER_PID=""
+TICK_WRITER_PID=""
+
+cleanup() {
+    [ -n "$LOGCAT_WRITER_PID" ] && kill "$LOGCAT_WRITER_PID" 2>/dev/null || true
+    [ -n "$TICK_WRITER_PID" ] && kill "$TICK_WRITER_PID" 2>/dev/null || true
+    rm -f "$CHILD_PIDS_FILE" "$FIFO_PATH"
+}
+trap cleanup EXIT TERM INT
 
 SCREEN_ON="1"
 CURRENT_FG=""
@@ -579,46 +715,51 @@ HBM_THROTTLED="0"
 apply_common_baseline
 reconcile_state
 
-# Background lightweight 20s heartbeat for battery thermal / charge limit / WebUI USR1
+# Producer 1: auto-reconnecting logcat events writer -> FIFO
 (
     while true; do
-        sleep 20
-        kill -USR1 "$$" 2>/dev/null || exit 0
+        logcat -b events -T 1 -v brief -s wm_set_resumed_activity screen_toggled 2>/dev/null >&3
+        sleep 2
     done
 ) >/dev/null 2>&1 &
+LOGCAT_WRITER_PID=$!
 
-# Route B+ Event-Driven Main Loop via logcat -b events (zero dumpsys polling!)
-while true; do
-    logcat -b events -T 1 -v brief -s wm_set_resumed_activity screen_toggled 2>/dev/null | \
-    while IFS= read -r line; do
-        if [ "$RELOAD_FLAG" = "1" ]; then
-            RELOAD_FLAG=0
-            reconcile_state
-        fi
-        case "$line" in
-            *screen_toggled*)
-                # screen_toggled: 0 = off / AOD, 1 = on, 2 = unlocked
-                val="${line##*screen_toggled: }"
-                val="$(printf '%s' "$val" | tr -dc '0-9')"
-                if [ "$val" = "0" ]; then
-                    SCREEN_ON="0"
-                else
-                    SCREEN_ON="1"
-                fi
-                reconcile_state
-                ;;
-            *wm_set_resumed_activity*)
-                # Format: [0,12345,com.pkg.name/.Activity,reason]
-                pkg="$(printf '%s' "$line" | sed -n 's/.*,\([a-zA-Z0-9_.]*\)\/.*/\1/p')"
-                if [ -n "$pkg" ] && [ "$pkg" != "$CURRENT_FG" ]; then
-                    CURRENT_FG="$pkg"
-                    reconcile_state
-                fi
-                ;;
-        esac
+# Producer 2: 45-second lightweight heartbeat -> FIFO
+(
+    while true; do
+        sleep 45
+        printf 'TICK\n' >&3 2>/dev/null || exit 0
     done
-    # If logcat exits or is interrupted by USR1, reconcile and re-attach cleanly
-    RELOAD_FLAG=0
-    reconcile_state
-    sleep 1
+) >/dev/null 2>&1 &
+TICK_WRITER_PID=$!
+
+printf '%s\n%s\n' "$LOGCAT_WRITER_PID" "$TICK_WRITER_PID" > "$CHILD_PIDS_FILE"
+
+# Main zero-polling blocking event loop reading directly from FD 3 (no subshell!)
+while IFS= read -r line <&3; do
+    case "$line" in
+        RELOAD)
+            reconcile_state
+            ;;
+        TICK)
+            handle_tick
+            ;;
+        *screen_toggled*)
+            val="${line##*screen_toggled: }"
+            val="$(printf '%s' "$val" | tr -dc '0-9')"
+            if [ "$val" = "0" ]; then
+                SCREEN_ON="0"
+            else
+                SCREEN_ON="1"
+            fi
+            reconcile_state
+            ;;
+        *wm_set_resumed_activity*)
+            pkg="$(printf '%s' "$line" | sed -n 's/.*\[\([0-9]*,\)\{1,2\}\([a-zA-Z0-9_.]*\)\/.*/\2/p')"
+            if [ -n "$pkg" ] && [ "$pkg" != "$CURRENT_FG" ]; then
+                CURRENT_FG="$pkg"
+                reconcile_state
+            fi
+            ;;
+    esac
 done

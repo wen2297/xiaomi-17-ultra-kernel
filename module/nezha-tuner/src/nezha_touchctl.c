@@ -75,6 +75,13 @@
 #define DATA_MODE_SYNA_DYN_RATE       1088
 #define DATA_MODE_SYNA_GLOVE_STATUS   1094
 
+/*
+ * Verified against MiCode nezha-w-oss xiaomi_touch_type_common.h & xiaomi_touch_operations.c:
+ * 1) xiaomi_touch_dev_ioctl() checks _IOC_TYPE=='T', _IOC_NR, and _IOC_SIZE only;
+ *    _IOWR accurately reflects copy_from_user + copy_to_user for GET_* commands.
+ * 2) common_data_t uses natural alignment (no __attribute__((packed)), 1032 bytes).
+ * 3) SELECT_TOUCH_ID passes touch_id directly as integer in unsigned long arg (not pointer).
+ */
 typedef struct {
     int8_t   touch_id;
     uint8_t  cmd;
@@ -83,7 +90,7 @@ typedef struct {
     int32_t  data_buf[CMD_DATA_BUF_SIZE];
 } common_data_t;
 
-#define TOUCH_IOC_COMMON_DATA     _IOW(TOUCH_MAGIC, COMMON_DATA_CMD, common_data_t)
+#define TOUCH_IOC_COMMON_DATA     _IOWR(TOUCH_MAGIC, COMMON_DATA_CMD, common_data_t)
 #define TOUCH_IOC_SELECT_TOUCH_ID _IOW(TOUCH_MAGIC, SELECT_TOUCH_ID, int)
 
 static int touch_set_mode(int fd, uint16_t mode, int32_t value) {
@@ -242,7 +249,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    int touch_id = TOUCH_ID;
+    unsigned long touch_id = TOUCH_ID;
     (void)ioctl(fd, TOUCH_IOC_SELECT_TOUCH_ID, touch_id);
 
     int rc = 0;
