@@ -61,10 +61,9 @@ diff -ruN a/net/ipv4/Makefile b/net/ipv4/Makefile
  obj-$(CONFIG_TCP_CONG_BBR) += tcp_bbr.o
  obj-$(CONFIG_TCP_CONG_BRUTAL) += tcp_brutal.o
  obj-$(CONFIG_TCP_CONG_BIC) += tcp_bic.o
-diff -ruN a/net/ipv4/tcp_bbr3.c b/net/ipv4/tcp_bbr3.c
 --- a/net/ipv4/tcp_bbr3.c	1970-01-01 00:00:00.000000000 +0000
-+++ b/net/ipv4/tcp_bbr3.c	2026-12-15 12:21:54.984739837 +0000
-@@ -0,0 +1,874 @@
++++ b/net/ipv4/tcp_bbr3.c	2026-12-15 13:44:27.310675529 +0000
+@@ -0,0 +1,873 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * BBRv3 (Bottleneck Bandwidth and Round-trip propagation time v3)
@@ -149,12 +148,12 @@ diff -ruN a/net/ipv4/tcp_bbr3.c b/net/ipv4/tcp_bbr3.c
 +	u32	extra_acked[2];		/* max excess data ACKed in epoch */
 +	u32	extra_acked_delivered;	/* delivered at epoch start */
 +	u32	ack_epoch_mstamp;	/* start of ACK sampling epoch (us) */
-+	u16	extra_acked_win_rtts:5,	/* age of extra_acked, in round trips */
++	u8	extra_acked_win_rtts:5,	/* age of extra_acked, in round trips */
 +		extra_acked_win_idx:1,	/* current index in extra_acked[] */
-+		bw_probe_wait_ms:10;	/* ms to wait before next PROBE_UP */
++		unused_c:2;
++	u16	bw_probe_wait_ms;	/* ms to wait before next PROBE_UP */
 +	u16	bw_probe_up_cnt;	/* packets delivered per inflight_hi incr */
 +	u32	bw_probe_up_acks;	/* packets ACKed since inflight_hi incr */
-+	u32	loss_round_delivered;	/* delivered at end of loss round */
 +};
 +
 +/* BBRv3 tuned constants (per IETF draft-ietf-ccwg-bbr / Google BBRv3) */
@@ -391,8 +390,8 @@ diff -ruN a/net/ipv4/tcp_bbr3.c b/net/ipv4/tcp_bbr3.c
 +	}
 +	if (bw > bbr->bw_latest)
 +		bbr->bw_latest = bw;
-+	if (rs->delivered > bbr->inflight_latest)
-+		bbr->inflight_latest = rs->delivered;
++	if ((u32)rs->delivered > bbr->inflight_latest)
++		bbr->inflight_latest = (u32)rs->delivered;
 +}
 +
 +static void bbr3_update_ack_aggregation(struct sock *sk,
@@ -436,12 +435,12 @@ diff -ruN a/net/ipv4/tcp_bbr3.c b/net/ipv4/tcp_bbr3.c
 +static bool bbr3_is_inflight_too_high(const struct sock *sk,
 +				      const struct rate_sample *rs)
 +{
-+	u32 loss_thresh, tx_in_flight;
++	u32 loss_thresh, prior_in_flight;
 +
-+	if (rs->lost > 0 && rs->tx_in_flight > 0) {
-+		tx_in_flight = rs->tx_in_flight;
-+		loss_thresh = ((u64)tx_in_flight * bbr3_loss_thresh) >> BBR3_SCALE;
-+		if (rs->lost > max_t(u32, loss_thresh, 1U))
++	if (rs->losses > 0 && rs->prior_in_flight > 0) {
++		prior_in_flight = rs->prior_in_flight;
++		loss_thresh = ((u64)prior_in_flight * bbr3_loss_thresh) >> BBR3_SCALE;
++		if ((u32)rs->losses > max_t(u32, loss_thresh, 1U))
 +			return true;
 +	}
 +	return false;
@@ -451,11 +450,12 @@ diff -ruN a/net/ipv4/tcp_bbr3.c b/net/ipv4/tcp_bbr3.c
 +					  const struct rate_sample *rs)
 +{
 +	struct bbr3 *bbr = inet_csk_ca(sk);
-+	u32 beta_inflight;
++	u32 beta_inflight, delivered;
 +
-+	if (rs->tx_in_flight > 0) {
-+		beta_inflight = ((u64)rs->tx_in_flight * bbr3_beta) >> BBR3_SCALE;
-+		bbr->inflight_hi = max(rs->delivered, beta_inflight);
++	if (rs->prior_in_flight > 0) {
++		beta_inflight = ((u64)rs->prior_in_flight * bbr3_beta) >> BBR3_SCALE;
++		delivered = rs->delivered > 0 ? (u32)rs->delivered : 0U;
++		bbr->inflight_hi = max(delivered, beta_inflight);
 +	}
 +	if (bbr->mode == BBR3_PROBE_BW && bbr->cycle_idx == BBR3_BW_PROBE_UP) {
 +		bbr->cycle_idx = BBR3_BW_PROBE_DOWN;
@@ -632,14 +632,14 @@ diff -ruN a/net/ipv4/tcp_bbr3.c b/net/ipv4/tcp_bbr3.c
 +	filter_expired = after(tcp_jiffies32,
 +			       bbr->min_rtt_stamp + bbr3_min_rtt_win_sec * HZ);
 +	if (rs->rtt_us >= 0 &&
-+	    (rs->rtt_us < bbr->min_rtt_us ||
++	    ((u32)rs->rtt_us < bbr->min_rtt_us ||
 +	     (filter_expired && !rs->is_ack_delayed))) {
 +		bbr->min_rtt_us = rs->rtt_us;
 +		bbr->min_rtt_stamp = tcp_jiffies32;
 +	}
 +
 +	if (rs->rtt_us >= 0 &&
-+	    (rs->rtt_us < bbr->probe_rtt_min_us ||
++	    ((u32)rs->rtt_us < bbr->probe_rtt_min_us ||
 +	     after(tcp_jiffies32,
 +		   bbr->probe_rtt_min_stamp + msecs_to_jiffies(bbr3_probe_rtt_win_ms)))) {
 +		bbr->probe_rtt_min_us = rs->rtt_us;
@@ -707,8 +707,7 @@ diff -ruN a/net/ipv4/tcp_bbr3.c b/net/ipv4/tcp_bbr3.c
 +	}
 +}
 +
-+static void bbr3_set_cwnd(struct sock *sk, const struct rate_sample *rs,
-+			  u32 acked, u32 bw, int gain)
++static void bbr3_set_cwnd(struct sock *sk, u32 acked, u32 bw, int gain)
 +{
 +	struct tcp_sock *tp = tcp_sk(sk);
 +	struct bbr3 *bbr = inet_csk_ca(sk);
@@ -762,7 +761,7 @@ diff -ruN a/net/ipv4/tcp_bbr3.c b/net/ipv4/tcp_bbr3.c
 +	bbr3_update_bw(sk, rs);
 +	bbr3_update_ack_aggregation(sk, rs);
 +
-+	if (rs->lost > 0) {
++	if (rs->losses > 0) {
 +		bbr->loss_in_round = 1;
 +		if (bbr3_is_inflight_too_high(sk, rs))
 +			bbr3_handle_inflight_too_high(sk, rs);
@@ -776,7 +775,7 @@ diff -ruN a/net/ipv4/tcp_bbr3.c b/net/ipv4/tcp_bbr3.c
 +
 +	bw = bbr3_bw(sk);
 +	bbr3_set_pacing_rate(sk, bw, bbr->pacing_gain);
-+	bbr3_set_cwnd(sk, rs, rs->acked_sacked, bw, bbr->cwnd_gain);
++	bbr3_set_cwnd(sk, rs->acked_sacked, bw, bbr->cwnd_gain);
 +	bbr->prev_ca_state = inet_csk(sk)->icsk_ca_state;
 +}
 +
@@ -827,7 +826,6 @@ diff -ruN a/net/ipv4/tcp_bbr3.c b/net/ipv4/tcp_bbr3.c
 +	bbr->probe_rtt_round_done = 0;
 +	bbr->loss_in_round = 0;
 +	bbr->ecn_in_round = 0;
-+	bbr->loss_round_delivered = tp->delivered;
 +
 +	cmpxchg(&sk->sk_pacing_status, SK_PACING_NONE, SK_PACING_NEEDED);
 +	bbr3_init_pacing_rate_from_rtt(sk);
