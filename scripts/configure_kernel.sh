@@ -78,6 +78,7 @@ BBG_ENABLE="${BBG_ENABLE:-false}"
 BBRV3_ENABLE="${BBRV3_ENABLE:-true}"
 BBR_DEFAULT="${BBR_DEFAULT:-false}"
 QPACE_EXP="${QPACE_EXP:-false}"
+AUTOFDO_ENABLE="${AUTOFDO_ENABLE:-false}"
 
 echo "[+] Configuring Xiaomi 17 Ultra (nezha): branch=${KERNEL_BRANCH} KMI=${KMI_GEN} (${KMI_LABEL}) variant=${KERNEL_VARIANT} LOCALVERSION=-${CLEAN_SUFFIX}"
 
@@ -151,12 +152,13 @@ else
   kcfg --disable QCOM_QPACE_EXP
 fi
 
-# 8. Official GKI AutoFDO (gki/aarch64/afdo/kernel.afdo) + ThinLTO if profile exists in tree
-if [[ -f "$COMMON_DIR/gki/aarch64/afdo/kernel.afdo" ]]; then
-  echo "[+] Found in-tree GKI AutoFDO profile (gki/aarch64/afdo/kernel.afdo); enabling CONFIG_AUTOFDO_CLANG=y"
+# 8. Optional GKI AutoFDO (default false for faster cold builds; ThinLTO remains always on)
+if [[ "$AUTOFDO_ENABLE" == "true" && -f "$COMMON_DIR/gki/aarch64/afdo/kernel.afdo" ]]; then
+  echo "[+] AUTOFDO_ENABLE=true and gki/aarch64/afdo/kernel.afdo found; enabling CONFIG_AUTOFDO_CLANG=y"
   kcfg --enable AUTOFDO_CLANG
 else
-  echo "[+] In-tree gki/aarch64/afdo/kernel.afdo not present on this branch; continuing with ThinLTO only."
+  kcfg --disable AUTOFDO_CLANG
+  echo "[+] AutoFDO disabled (AUTOFDO_ENABLE=${AUTOFDO_ENABLE}); using ThinLTO for fast build."
 fi
 
 # 9. Enforce strict red lines (disable SUSFS, transparent proxy, Droidspaces, KPM, headers install, unused TCP)

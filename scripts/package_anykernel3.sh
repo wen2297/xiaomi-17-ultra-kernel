@@ -2,16 +2,16 @@
 set -euo pipefail
 
 # Layer 1 Anti-Brick Gate + Boot-only ARM64 AnyKernel3 Packager
-# Verifies Image binary type/size, strict .config red lines, Module.symvers/KMI integrity,
-# and packages AnyKernel3 zip with KMI generation tag (KMI5-HyperOS3 / KMI6-HyperOS4).
+# Modes:
+#   1) scripts/package_anykernel3.sh --check-config <out_dir>
+#      Pre-Flight Gate: runs immediately after `make gki_defconfig` (~5s) to validate
+#      out/.config red lines before spending time compiling `Image`.
+#   2) scripts/package_anykernel3.sh <workspace_dir> <out_dir> <dist_dir>
+#      Full verification (Image binary/size, .config, vmlinux.symvers/KMI) and packaging.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../configs/sm8850_base.env
 source "$REPO_ROOT/configs/sm8850_base.env"
-
-WORKDIR="${1:?Usage: $0 <workspace_dir> <out_dir> <dist_dir>}"
-OUT_DIR="${2:?Usage: $0 <workspace_dir> <out_dir> <dist_dir>}"
-DIST_DIR="${3:?Usage: $0 <workspace_dir> <out_dir> <dist_dir>}"
 
 KERNEL_VARIANT="${KERNEL_VARIANT:-hyperos}"
 KERNEL_BRANCH="${KERNEL_BRANCH:-android16-6.12-2026-03}"
@@ -30,6 +30,98 @@ else
   VARIANT_TITLE="Official HyperOS (${KMI_LABEL})"
 fi
 
+verify_dot_config() {
+  local dot_config="$1"
+  if [[ ! -f "$dot_config" ]]; then
+    echo "[ERROR] .config not found: $dot_config" >&2
+    exit 1
+  fi
+
+  echo "[+] Verifying .config red lines & feature flags (${VARIANT_TITLE})..."
+
+  # Mandatory common security, KMI & feature assertions
+  for cfg in \
+    CONFIG_STACKPROTECTOR_STRONG=y \
+    CONFIG_MODVERSIONS=y \
+    CONFIG_LTO_CLANG_THIN=y \
+    CONFIG_KASAN_HW_TAGS=y \
+    CONFIG_KPROBES=y \
+    CONFIG_HZ_250=y \
+    CONFIG_PREEMPT=y \
+    CONFIG_LIST_HARDENED=y \
+    CONFIG_SERIAL_AMBA_PL011_CONSOLE=y \
+    CONFIG_KSU=y \
+    CONFIG_RFKILL=y \
+    CONFIG_NET_SCH_FQ=y \
+    CONFIG_NET_SCH_FQ_CODEL=y \
+    CONFIG_NET_SCH_CAKE=y \
+    CONFIG_LRU_GEN_ENABLED=y \
+    CONFIG_PM_WAKELOCKS_GC=y \
+    CONFIG_NTFS3_FS=y; do
+    grep -Fxq "$cfg" "$dot_config" || { echo "[ERROR] Mandatory option $cfg missing in .config!" >&2; exit 1; }
+  done
+
+  # Conditional feature assertions
+  if [[ "$ADIOS_ENABLE" == "true" ]]; then
+    grep -Fxq 'CONFIG_MQ_IOSCHED_ADIOS=y' "$dot_config" || { echo "[ERROR] CONFIG_MQ_IOSCHED_ADIOS=y missing!" >&2; exit 1; }
+  fi
+  if [[ "$BBRV3_ENABLE" == "true" ]]; then
+    grep -Fxq 'CONFIG_TCP_CONG_BBR3=y' "$dot_config" || { echo "[ERROR] CONFIG_TCP_CONG_BBR3=y missing!" >&2; exit 1; }
+  fi
+  if [[ "$QPACE_EXP" == "true" ]]; then
+    grep -Fxq 'CONFIG_QCOM_QPACE_EXP=y' "$dot_config" || { echo "[ERROR] CONFIG_QCOM_QPACE_EXP=y missing!" >&2; exit 1; }
+  fi
+
+  # Variant-specific assertions
+  if [[ "$KERNEL_VARIANT" == "aosp" ]]; then
+    for acfg in CONFIG_CGROUP_FREEZER=y CONFIG_NTSYNC=y CONFIG_POSIX_MQUEUE=y CONFIG_DEVTMPFS=y; do
+      grep -Fxq "$acfg" "$dot_config" || { echo "[ERROR] AOSP option $acfg missing in .config!" >&2; exit 1; }
+    done
+    # Accept =y or =m for BT_HCIVHCI because GKI defines CONFIG_BT=m
+    grep -Eq '^CONFIG_BT_HCIVHCI=[ym]$' "$dot_config" || { echo "[ERROR] AOSP option CONFIG_BT_HCIVHCI=[ym] missing in .config!" >&2; exit 1; }
+    if grep -Fxq 'CONFIG_REKERNEL=y' "$dot_config"; then
+      echo "[ERROR] CONFIG_REKERNEL=y must be disabled on AOSP variant!" >&2
+      exit 1
+    fi
+  else
+    if [[ "$REKERNEL_ENABLE" == "true" ]]; then
+      grep -Fxq 'CONFIG_REKERNEL=y' "$dot_config" || { echo "[ERROR] CONFIG_REKERNEL=y missing when REKERNEL_ENABLE=true!" >&2; exit 1; }
+    else
+      if grep -Fxq 'CONFIG_REKERNEL=y' "$dot_config"; then
+        echo "[ERROR] CONFIG_REKERNEL=y unexpectedly enabled when REKERNEL_ENABLE=false!" >&2
+        exit 1
+      fi
+    fi
+  fi
+
+  # Strictly forbidden options (SUSFS, built-in ZRAM conflict, transparent proxy, Droidspaces, unused TCP)
+  for forbidden in \
+    CONFIG_KSU_SUSFS=y \
+    CONFIG_ZRAM=y \
+    CONFIG_IP_SET=y \
+    CONFIG_IP6_NF_NAT=y \
+    CONFIG_SYSVIPC=y \
+    CONFIG_TCP_CONG_BRUTAL=y; do
+    if grep -Fxq "$forbidden" "$dot_config"; then
+      echo "[ERROR] Forbidden option $forbidden was unexpectedly enabled!" >&2
+      exit 1
+    fi
+  done
+
+  echo "[+] .config verification PASSED for ${VARIANT_TITLE}."
+}
+
+# Pre-Flight standalone config check mode
+if [[ "${1:-}" == "--check-config" ]]; then
+  OUT_DIR="${2:?Usage: $0 --check-config <out_dir>}"
+  verify_dot_config "$OUT_DIR/.config"
+  exit 0
+fi
+
+WORKDIR="${1:?Usage: $0 <workspace_dir> <out_dir> <dist_dir>}"
+OUT_DIR="${2:?Usage: $0 <workspace_dir> <out_dir> <dist_dir>}"
+DIST_DIR="${3:?Usage: $0 <workspace_dir> <out_dir> <dist_dir>}"
+
 IMAGE="$OUT_DIR/arch/arm64/boot/Image"
 DOT_CONFIG="$OUT_DIR/.config"
 if [[ -f "$OUT_DIR/vmlinux.symvers" ]]; then
@@ -42,10 +134,6 @@ fi
 
 if [[ ! -f "$IMAGE" ]]; then
   echo "[ERROR] Compiled kernel Image not found: $IMAGE" >&2
-  exit 1
-fi
-if [[ ! -f "$DOT_CONFIG" ]]; then
-  echo "[ERROR] Compiled .config not found: $DOT_CONFIG" >&2
   exit 1
 fi
 
@@ -73,77 +161,15 @@ if [[ -z "$KERNEL_BANNER" ]]; then
   exit 1
 fi
 KERNEL_RELEASE="$(awk '{print $3}' <<<"$KERNEL_BANNER")"
-echo "    Banner:  $KERNEL_BANNER"
-echo "    Release: $KERNEL_RELEASE"
+BASE_VER="${KERNEL_RELEASE%%-*}"
+echo "    Banner:   $KERNEL_BANNER"
+echo "    Release:  $KERNEL_RELEASE"
+echo "    Base Ver: $BASE_VER"
 
-# 2. Mandatory common security, KMI & feature assertions
-for cfg in \
-  CONFIG_STACKPROTECTOR_STRONG=y \
-  CONFIG_MODVERSIONS=y \
-  CONFIG_LTO_CLANG_THIN=y \
-  CONFIG_KASAN_HW_TAGS=y \
-  CONFIG_KPROBES=y \
-  CONFIG_HZ_250=y \
-  CONFIG_PREEMPT=y \
-  CONFIG_LIST_HARDENED=y \
-  CONFIG_SERIAL_AMBA_PL011_CONSOLE=y \
-  CONFIG_KSU=y \
-  CONFIG_RFKILL=y \
-  CONFIG_NET_SCH_FQ=y \
-  CONFIG_NET_SCH_FQ_CODEL=y \
-  CONFIG_NET_SCH_CAKE=y \
-  CONFIG_LRU_GEN_ENABLED=y \
-  CONFIG_PM_WAKELOCKS_GC=y \
-  CONFIG_NTFS3_FS=y; do
-  grep -Fxq "$cfg" "$DOT_CONFIG" || { echo "[ERROR] Mandatory option $cfg missing in .config!" >&2; exit 1; }
-done
+# 2. Run .config verification
+verify_dot_config "$DOT_CONFIG"
 
-# 3. Conditional feature assertions
-if [[ "$ADIOS_ENABLE" == "true" ]]; then
-  grep -Fxq 'CONFIG_MQ_IOSCHED_ADIOS=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_MQ_IOSCHED_ADIOS=y missing!" >&2; exit 1; }
-fi
-if [[ "$BBRV3_ENABLE" == "true" ]]; then
-  grep -Fxq 'CONFIG_TCP_CONG_BBR3=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_TCP_CONG_BBR3=y missing!" >&2; exit 1; }
-fi
-if [[ "$QPACE_EXP" == "true" ]]; then
-  grep -Fxq 'CONFIG_QCOM_QPACE_EXP=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_QCOM_QPACE_EXP=y missing!" >&2; exit 1; }
-fi
-
-# 4. Variant-specific assertions
-if [[ "$KERNEL_VARIANT" == "aosp" ]]; then
-  for acfg in CONFIG_CGROUP_FREEZER=y CONFIG_NTSYNC=y CONFIG_POSIX_MQUEUE=y CONFIG_DEVTMPFS=y CONFIG_BT_HCIVHCI=y; do
-    grep -Fxq "$acfg" "$DOT_CONFIG" || { echo "[ERROR] AOSP option $acfg missing in .config!" >&2; exit 1; }
-  done
-  if grep -Fxq 'CONFIG_REKERNEL=y' "$DOT_CONFIG"; then
-    echo "[ERROR] CONFIG_REKERNEL=y must be disabled on AOSP variant!" >&2
-    exit 1
-  fi
-else
-  if [[ "$REKERNEL_ENABLE" == "true" ]]; then
-    grep -Fxq 'CONFIG_REKERNEL=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_REKERNEL=y missing when REKERNEL_ENABLE=true!" >&2; exit 1; }
-  else
-    if grep -Fxq 'CONFIG_REKERNEL=y' "$DOT_CONFIG"; then
-      echo "[ERROR] CONFIG_REKERNEL=y unexpectedly enabled when REKERNEL_ENABLE=false!" >&2
-      exit 1
-    fi
-  fi
-fi
-
-# 5. Strictly forbidden options (SUSFS, built-in ZRAM conflict, transparent proxy, Droidspaces, unused TCP)
-for forbidden in \
-  CONFIG_KSU_SUSFS=y \
-  CONFIG_ZRAM=y \
-  CONFIG_IP_SET=y \
-  CONFIG_IP6_NF_NAT=y \
-  CONFIG_SYSVIPC=y \
-  CONFIG_TCP_CONG_BRUTAL=y; do
-  if grep -Fxq "$forbidden" "$DOT_CONFIG"; then
-    echo "[ERROR] Forbidden option $forbidden was unexpectedly enabled!" >&2
-    exit 1
-  fi
-done
-
-# 6. KMI / vmlinux.symvers (or Module.symvers) integrity gate (and stgdiff if available)
+# 3. KMI / vmlinux.symvers (or Module.symvers) integrity gate (and stgdiff if available)
 if [[ -n "$SYMVERS" && -f "$SYMVERS" ]]; then
   SYMVERS_NAME="$(basename "$SYMVERS")"
   SYM_COUNT="$(wc -l < "$SYMVERS")"
@@ -198,11 +224,14 @@ cp -f "$MAGISK_DIR/lib/arm64-v8a/libmagiskboot.so" "$AK3_DIR/tools/magiskboot"
 cp -f "$MAGISK_DIR/lib/arm64-v8a/libmagiskpolicy.so" "$AK3_DIR/tools/magiskpolicy"
 chmod 755 "$AK3_DIR/tools/busybox" "$AK3_DIR/tools/magiskboot" "$AK3_DIR/tools/magiskpolicy" "$AK3_DIR/META-INF/com/google/android/update-binary"
 
-file "$AK3_DIR/tools/busybox" "$AK3_DIR/tools/magiskboot" | grep -q 'ARM aarch64' || {
-  echo "[ERROR] AnyKernel3 tools are not ARM aarch64!" >&2
-  file "$AK3_DIR/tools/busybox" "$AK3_DIR/tools/magiskboot" >&2
-  exit 1
-}
+# Verify EVERY AnyKernel3 binary individually is ARM aarch64
+for ak_tool in busybox magiskboot magiskpolicy; do
+  if ! file "$AK3_DIR/tools/$ak_tool" | grep -q 'ARM aarch64'; then
+    echo "[ERROR] AnyKernel3 tool '$ak_tool' is NOT ARM aarch64!" >&2
+    file "$AK3_DIR/tools/$ak_tool" >&2
+    exit 1
+  fi
+done
 
 # Install Image, variant-stamped anykernel.sh, companion tuner module, and build metadata
 cp -f "$IMAGE" "$AK3_DIR/Image"
@@ -235,7 +264,7 @@ Variant & Feature Flags:
   - Baseband-guard (pinned ${BBG_COMMIT}): ${BBG_ENABLE}
   - QPaCE Experimental (qpace-canoe): ${QPACE_EXP}
   - LZ4 1.10.0 (ARMv8 ASM) + ZSTD 1.5.7 + NTFS3: enabled
-  - Companion Module: NezhaTuner v2.0.0 (Event-Driven + WebUI + nezha-w-oss calibrated)
+  - Companion Module: NezhaTuner v2.0.0 (FIFO Event-Driven + WebUI + nezha-w-oss calibrated)
 Build Time: ${BUILD_TIME}
 EOF
 
@@ -256,7 +285,7 @@ popd >/dev/null
 # Verify zip integrity and required contents
 unzip -t "$ZIP_PATH" >/dev/null
 ZIP_LIST="$(unzip -l "$ZIP_PATH")"
-for req in 'META-INF/com/google/android/update-binary' 'tools/ak3-core.sh' 'tools/busybox' 'tools/magiskboot' 'anykernel.sh' 'Image'; do
+for req in 'META-INF/com/google/android/update-binary' 'tools/ak3-core.sh' 'tools/busybox' 'tools/magiskboot' 'tools/magiskpolicy' 'anykernel.sh' 'Image'; do
   grep -Fq "$req" <<<"$ZIP_LIST" || { echo "[ERROR] Zip missing $req" >&2; exit 1; }
 done
 
@@ -274,10 +303,12 @@ cat "$DIST_DIR/SHA256SUMS-${KERNEL_VARIANT}"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
   echo "kernel_release=$KERNEL_RELEASE" >> "$GITHUB_OUTPUT"
+  echo "base_ver=$BASE_VER" >> "$GITHUB_OUTPUT"
   echo "variant_tag=$VARIANT_TAG" >> "$GITHUB_OUTPUT"
   echo "kmi_label=$KMI_LABEL" >> "$GITHUB_OUTPUT"
 fi
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
   echo "KERNEL_RELEASE=$KERNEL_RELEASE" >> "$GITHUB_ENV"
+  echo "BASE_VER=$BASE_VER" >> "$GITHUB_ENV"
 fi

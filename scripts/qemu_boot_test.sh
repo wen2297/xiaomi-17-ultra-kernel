@@ -1,27 +1,100 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Layer 2 Anti-Brick Gate: QEMU ARM64 Boot Smoke Test
-# Uses a genuine ARM64-v8a static BusyBox binary (never the x86_64 host busybox)
-# to boot the compiled kernel Image under qemu-system-aarch64 and assert clean boot,
-# expected TCP congestion algorithms (including bbr3 when enabled), MGLRU, LSM,
-# and zero Kernel panic / Oops / BUG / Call trace messages.
+# Layer 2 Anti-Brick Gate: QEMU ARM64 Boot Smoke Test (with --preflight mode)
+# Modes:
+#   1) scripts/qemu_boot_test.sh --preflight <workdir>
+#      Fast (<5s) pre-compile check: verifies qemu-system-aarch64, ARM64 static BusyBox,
+#      and QEMU virt machine/ROM flags (-nic none) before spending time on `make Image`.
+#   2) scripts/qemu_boot_test.sh <kernel_image> <workdir> <log_output>
+#      Full ARM64 boot smoke test with /dev/console & /dev/null in initramfs,
+#      CRLF stripping, 120s timeout (TCG + MTE/KASAN), and strict panic/BBRv3 assertions.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../configs/sm8850_base.env
 source "$REPO_ROOT/configs/sm8850_base.env"
 
+prepare_arm64_busybox() {
+  local workdir="$1"
+  local magisk_dir="$workdir/magisk_tools"
+  local magisk_apk="$magisk_dir/Magisk-${MAGISK_VERSION}.apk"
+  mkdir -p "$magisk_dir"
+
+  if [[ ! -f "$magisk_apk" ]]; then
+    echo "[+] Downloading Magisk ${MAGISK_VERSION} for ARM64-v8a static BusyBox..."
+    curl -fsSL -o "$magisk_apk" "$MAGISK_APK_URL"
+  fi
+  printf '%s  %s\n' "$MAGISK_APK_SHA256" "$magisk_apk" | sha256sum -c -
+  unzip -o -q "$magisk_apk" 'lib/arm64-v8a/libbusybox.so' -d "$magisk_dir"
+
+  ARM64_BUSYBOX="$magisk_dir/lib/arm64-v8a/libbusybox.so"
+  if ! file "$ARM64_BUSYBOX" | grep -q 'ARM aarch64'; then
+    echo "[ERROR] BusyBox binary is NOT ARM aarch64! Refusing to run broken initramfs." >&2
+    file "$ARM64_BUSYBOX" >&2
+    exit 1
+  fi
+  if readelf -l "$ARM64_BUSYBOX" 2>/dev/null | grep -q 'INTERP'; then
+    echo "[ERROR] BusyBox binary is dynamically linked (PT_INTERP found); static ARM64 binary required!" >&2
+    readelf -l "$ARM64_BUSYBOX" >&2
+    exit 1
+  fi
+  echo "    -> Verified static ARM64-v8a BusyBox: $ARM64_BUSYBOX"
+}
+
+run_qemu_preflight() {
+  local workdir="$1"
+  echo "[+] [Pre-Flight] Verifying QEMU ARM64 environment & static BusyBox..."
+
+  if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
+    echo "[ERROR] qemu-system-aarch64 is not installed!" >&2
+    exit 1
+  fi
+
+  prepare_arm64_busybox "$workdir"
+
+  # Dry-start QEMU in paused (-S) mode with exact target machine/CPU/-nic none flags
+  # to immediately catch missing ROMs (e.g. efi-virtio.rom) or invalid machine options.
+  local probe_log="$workdir/qemu_preflight_probe.log"
+  set +e
+  timeout 2s qemu-system-aarch64 \
+    -M virt,gic-version=3 \
+    -accel tcg,thread=multi \
+    -cpu max,pauth-impdef=on \
+    -smp 2 \
+    -m 128M \
+    -nic none \
+    -nographic \
+    -no-reboot \
+    -S \
+    > "$probe_log" 2>&1
+  local rc=$?
+  set -e
+
+  if (( rc != 0 && rc != 124 )) || grep -Eqi 'failed to find romfile|invalid|cannot|error:' "$probe_log"; then
+    echo "[ERROR] QEMU pre-flight probe failed (rc=${rc}):" >&2
+    cat "$probe_log" >&2
+    rm -f "$probe_log"
+    exit 1
+  fi
+  rm -f "$probe_log"
+  echo "[+] [Pre-Flight] QEMU ARM64 machine, ROMs (-nic none), and static BusyBox verified OK."
+}
+
+if [[ "${1:-}" == "--preflight" ]]; then
+  WORKDIR="${2:?Usage: $0 --preflight <workdir>}"
+  run_qemu_preflight "$WORKDIR"
+  exit 0
+fi
+
 IMAGE="${1:?Usage: $0 <kernel_image> <workdir> <log_output>}"
 WORKDIR="${2:?Usage: $0 <kernel_image> <workdir> <log_output>}"
 LOG_OUT="${3:?Usage: $0 <kernel_image> <workdir> <log_output>}"
-
 BBRV3_ENABLE="${BBRV3_ENABLE:-true}"
 
 if [[ ! -f "$IMAGE" ]]; then
   echo "[ERROR] Kernel Image not found for QEMU test: $IMAGE" >&2
   exit 1
 fi
-
 if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
   echo "[ERROR] qemu-system-aarch64 is not installed!" >&2
   exit 1
@@ -30,26 +103,21 @@ fi
 QEMU_DIR="$WORKDIR/qemu_smoke"
 INITRD_ROOT="$QEMU_DIR/initrd_root"
 INITRD_IMG="$QEMU_DIR/initramfs.cpio.gz"
+
+cleanup_qemu_dir() {
+  sudo rm -rf "$INITRD_ROOT" 2>/dev/null || rm -rf "$INITRD_ROOT" 2>/dev/null || true
+}
+trap cleanup_qemu_dir EXIT
+
+cleanup_qemu_dir
 rm -rf "$QEMU_DIR"
 mkdir -p "$INITRD_ROOT"/{bin,dev,proc,sys,sbin} "$(dirname "$LOG_OUT")"
 
-# Obtain verified ARM64-v8a BusyBox from Magisk APK (reuse cached download if present)
-MAGISK_DIR="$WORKDIR/magisk_tools"
-mkdir -p "$MAGISK_DIR"
-MAGISK_APK="$MAGISK_DIR/Magisk-${MAGISK_VERSION}.apk"
-if [[ ! -f "$MAGISK_APK" ]]; then
-  echo "[+] Downloading Magisk ${MAGISK_VERSION} for ARM64-v8a BusyBox..."
-  curl -fsSL -o "$MAGISK_APK" "$MAGISK_APK_URL"
-fi
-printf '%s  %s\n' "$MAGISK_APK_SHA256" "$MAGISK_APK" | sha256sum -c -
-unzip -o -q "$MAGISK_APK" 'lib/arm64-v8a/libbusybox.so' -d "$MAGISK_DIR"
+prepare_arm64_busybox "$WORKDIR"
 
-ARM64_BUSYBOX="$MAGISK_DIR/lib/arm64-v8a/libbusybox.so"
-if ! file "$ARM64_BUSYBOX" | grep -q 'ARM aarch64'; then
-  echo "[ERROR] BusyBox binary is NOT ARM aarch64! Refusing to run broken initramfs." >&2
-  file "$ARM64_BUSYBOX" >&2
-  exit 1
-fi
+# Create essential device nodes so early kernel/init stdout reaches ttyAMA0 reliably
+sudo mknod -m 600 "$INITRD_ROOT/dev/console" c 5 1
+sudo mknod -m 666 "$INITRD_ROOT/dev/null" c 1 3
 
 cp -f "$ARM64_BUSYBOX" "$INITRD_ROOT/bin/busybox"
 chmod 0755 "$INITRD_ROOT/bin/busybox"
@@ -79,17 +147,19 @@ chmod 0755 "$INITRD_ROOT/init"
 
 (
   cd "$INITRD_ROOT"
-  find . -print0 | cpio --null -ov --format=newc 2>/dev/null | gzip -9 > "$INITRD_IMG"
+  sudo find . -print0 | sudo cpio --null -ov --format=newc 2>/dev/null | gzip -9 > "$INITRD_IMG"
 )
+cleanup_qemu_dir
 
-echo "[+] Running QEMU ARM64 boot smoke test (timeout 90s)..."
+echo "[+] Running QEMU ARM64 boot smoke test (timeout 120s, -nic none)..."
 set +e
-timeout 90s qemu-system-aarch64 \
+timeout 120s qemu-system-aarch64 \
   -M virt,gic-version=3 \
   -accel tcg,thread=multi \
   -cpu max,pauth-impdef=on \
   -smp 2 \
   -m 512M \
+  -nic none \
   -nographic \
   -no-reboot \
   -kernel "$IMAGE" \
@@ -98,6 +168,9 @@ timeout 90s qemu-system-aarch64 \
   > "$LOG_OUT" 2>&1
 QEMU_RC=$?
 set -e
+
+# Strip serial CRLF before parsing
+tr -d '\r' < "$LOG_OUT" > "${LOG_OUT}.clean" && mv -f "${LOG_OUT}.clean" "$LOG_OUT"
 
 echo "=== QEMU Boot Smoke Test Summary (rc=${QEMU_RC}) ==="
 tail -n 35 "$LOG_OUT"

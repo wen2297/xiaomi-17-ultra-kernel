@@ -51,6 +51,11 @@ on:
         required: true
         type: boolean
         default: true
+      autofdo_enable:
+        description: '啟用樹內 GKI AutoFDO（預設 false；開啟會顯著拉長冷編譯時間，關閉仍保留 ThinLTO）'
+        required: true
+        type: boolean
+        default: false
       rekernel_enable:
         description: '僅於 HyperOS 版手動開啟 Re-Kernel（預設 false 避免干擾小米原生 Millet 墓碑；NoActive 用戶可開啟）'
         required: true
@@ -67,7 +72,7 @@ on:
         type: boolean
         default: false
       ccache_update:
-        description: '編譯後更新 ccache 快取（關閉可加速僅驗證用的試編）'
+        description: '編譯後更新 ccache 快取（已啟用 save-always 保護冷編成果）'
         required: true
         type: boolean
         default: true
@@ -128,11 +133,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             aria2 bc binutils bison ccache cpio curl file flex \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev-arm64-cross \
-            git libdw-dev libelf-dev libssl-dev make perl python-is-python3 \
+            git ipxe-qemu libdw-dev libelf-dev libssl-dev make perl python-is-python3 \
             qemu-system-arm unzip zip
           df -h
 
-      - name: Build Nezha SM8850 Adaptive Tuner v2.0.0 (Event-Driven + WebUI)
+      - name: Build Nezha SM8850 Adaptive Tuner v2.0.0 (FIFO Event-Driven + WebUI)
         run: |
           chmod +x scripts/*.sh
           scripts/build_tuner_module.sh "$GITHUB_WORKSPACE/dist"
@@ -147,6 +152,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
+          save-always: true
           key: ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-${{ github.run_id }}
           restore-keys: |
             ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-
@@ -256,10 +262,22 @@ jobs:
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
           BBR_DEFAULT: ${{ inputs.bbr_default }}
           QPACE_EXP: ${{ inputs.qpace_exp }}
+          AUTOFDO_ENABLE: ${{ inputs.autofdo_enable }}
         run: |
           scripts/configure_kernel.sh "$GITHUB_WORKSPACE/kernel_workspace/common"
 
-      - name: Compile android16-6.12 GKI kernel Image (${{ matrix.variant }})
+      - name: Pre-Flight Gate & Compile android16-6.12 GKI kernel Image (${{ matrix.variant }})
+        env:
+          KERNEL_VARIANT: ${{ matrix.variant }}
+          KERNEL_BRANCH: ${{ inputs.kernel_branch }}
+          KMI_LABEL: ${{ env.KMI_LABEL }}
+          KSU_TAG: ${{ steps.ksu.outputs.ksu_tag || env.KSU_TAG }}
+          ADIOS_ENABLE: ${{ inputs.adios_enable }}
+          REKERNEL_ENABLE: ${{ inputs.rekernel_enable }}
+          BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
+          QPACE_EXP: ${{ inputs.qpace_exp }}
+          BBG_ENABLE: ${{ inputs.baseband_guard }}
+          AUTOFDO_ENABLE: ${{ inputs.autofdo_enable }}
         run: |
           WORKDIR="$GITHUB_WORKSPACE/kernel_workspace"
           COMMON_DIR="$WORKDIR/common"
@@ -297,7 +315,6 @@ jobs:
 
           COMMON_REAL_PATH="$(pwd -P)"
           ROOT_REAL_PATH="$(dirname "$COMMON_REAL_PATH")"
-          # Strict KCFLAGS: NO -fno-stack-protector, NO global -Wno-error
           export KCFLAGS="-fdebug-prefix-map=${ROOT_REAL_PATH}=. -fmacro-prefix-map=${ROOT_REAL_PATH}=. -ffile-prefix-map=${ROOT_REAL_PATH}=. -no-canonical-prefixes -O2 -pipe ${ORYON_FLAGS} -D__ANDROID_COMMON_KERNEL__"
           export KBUILD_BUILD_USER="nezha"
           export KBUILD_BUILD_HOST="xiaomi-17-ultra"
@@ -325,12 +342,31 @@ jobs:
             O=out
           )
 
-          if [[ -f "$COMMON_DIR/gki/aarch64/afdo/kernel.afdo" ]]; then
+          if [[ "$AUTOFDO_ENABLE" == "true" && -f "$COMMON_DIR/gki/aarch64/afdo/kernel.afdo" ]]; then
             echo "[+] Passing official GKI AutoFDO profile to ThinLTO build..."
             MAKE_BASE_ARGS+=(CLANG_AUTOFDO_PROFILE="$COMMON_DIR/gki/aarch64/afdo/kernel.afdo")
           fi
 
+          # 1. Generate resolved .config first (~5s)
           make "${MAKE_BASE_ARGS[@]}" CC="$REAL_CLANG" gki_defconfig
+
+          # 2. 30-second Pre-Flight Gate: catch config / QEMU / metadata issues BEFORE make Image!
+          echo "=== Running Pre-Flight Gate (${{ matrix.variant }}) ==="
+          "$GITHUB_WORKSPACE/scripts/package_anykernel3.sh" --check-config "$COMMON_DIR/out"
+          "$GITHUB_WORKSPACE/scripts/qemu_boot_test.sh" --preflight "$WORKDIR"
+          for req_var in KMI_LABEL MICODE_COMMIT KSU_TAG; do
+            if [[ -z "${!req_var:-}" ]]; then
+              echo "[ERROR] Pre-Flight failed: required env var '${req_var}' is empty!" >&2
+              exit 1
+            fi
+          done
+          if [[ ! -f "$GITHUB_WORKSPACE/anykernel3/anykernel.sh" ]]; then
+            echo "[ERROR] Pre-Flight failed: anykernel3/anykernel.sh not found!" >&2
+            exit 1
+          fi
+          echo "=== Pre-Flight Gate PASSED — starting kernel Image compilation ==="
+
+          # 3. Compile kernel Image
           make "${MAKE_BASE_ARGS[@]}" CC="$WORKDIR/clang-ccache" Image
 
           echo "=== ccache stats (${{ matrix.variant }}) ==="
@@ -362,8 +398,8 @@ jobs:
           KERNEL_VARIANT: ${{ matrix.variant }}
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
           KMI_LABEL: ${{ env.KMI_LABEL }}
-          KSU_TAG: ${{ steps.ksu.outputs.ksu_tag }}
-          KSU_VERSION: ${{ steps.ksu.outputs.ksu_version }}
+          KSU_TAG: ${{ steps.ksu.outputs.ksu_tag || env.KSU_TAG }}
+          KSU_VERSION: ${{ steps.ksu.outputs.ksu_version || env.KSU_VERSION }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
           REKERNEL_ENABLE: ${{ inputs.rekernel_enable }}
           LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
@@ -376,11 +412,13 @@ jobs:
             "$GITHUB_WORKSPACE/kernel_workspace" \
             "$GITHUB_WORKSPACE/kernel_workspace/common/out" \
             "$GITHUB_WORKSPACE/dist"
+          PACKAGED_BASE_VER="$(grep '^BASE_VER=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2-)"
           cat > "$GITHUB_WORKSPACE/dist/META-${{ matrix.variant }}.env" <<EOF
-          KSU_TAG=${{ steps.ksu.outputs.ksu_tag }}
-          KSU_VERSION=${{ steps.ksu.outputs.ksu_version }}
+          KSU_TAG=${{ steps.ksu.outputs.ksu_tag || env.KSU_TAG }}
+          KSU_VERSION=${{ steps.ksu.outputs.ksu_version || env.KSU_VERSION }}
           MICODE_COMMIT=${{ env.MICODE_COMMIT }}
           KMI_LABEL=${{ env.KMI_LABEL }}
+          BASE_VER=${PACKAGED_BASE_VER}
           BBRV3_ENABLE=${{ inputs.bbrv3_enable }}
           QPACE_EXP=${{ inputs.qpace_exp }}
           EOF
@@ -423,10 +461,14 @@ jobs:
           META_FILE="$(ls META-*.env | head -n 1)"
           source "$META_FILE"
 
+          if [[ -z "${BASE_VER:-}" ]]; then
+            echo "[ERROR] BASE_VER missing in $META_FILE!" >&2
+            exit 1
+          fi
+
           sha256sum AnyKernel3-*.zip NezhaTuner-SM8850-KSU.zip BUILD_INFO-*.txt > SHA256SUMS
           cat SHA256SUMS
 
-          BASE_VER="$(ls AnyKernel3-*.zip | head -n 1 | sed -E 's/^AnyKernel3-Xiaomi17Ultra-nezha-(HyperOS|AOSP)-KMI[0-9]-HyperOS[0-9]-([0-9.]+)-.*/\2/')"
           VARIANT_SLUG="${{ inputs.build_variant == 'both' && 'dual' || inputs.build_variant }}"
           TAG="nezha-${KMI_LABEL}-${BASE_VER}-${VARIANT_SLUG}-ksu-$(date +'%Y%m%d-%H%M')"
 
@@ -436,7 +478,7 @@ jobs:
           - **基礎分支**：\`${{ inputs.kernel_branch }}\`（Linux \`${BASE_VER}\` / **${KMI_LABEL}**）+ 官方 \`MiCode nezha-w-oss\` 七倉元資料同步（\`Xiaomi_Kernel_OpenSource @ ${MICODE_COMMIT}\`）
           - **Root 方案**：官方 **KernelSU** (\`tiann/KernelSU\`) \`${KSU_TAG}\` (version \`${KSU_VERSION}\`) — **明確不含 SUSFS**
           - **四層防死機保護網**：
-            1. **第 1 層**：Image 二進位/大小檢查 + 強制 \`STACKPROTECTOR_STRONG\` / \`KASAN_HW_TAGS\` / \`MODVERSIONS\` / \`ThinLTO\` / \`Module.symvers\` KMI 閘門。
+            1. **第 1 層**：Image 二進位/大小檢查 + 強制 \`STACKPROTECTOR_STRONG\` / \`KASAN_HW_TAGS\` / \`MODVERSIONS\` / \`ThinLTO\` / \`vmlinux.symvers\` KMI 閘門。
             2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`bbr3\` 註冊與零 Panic/Oops）。
             3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + \`boot\`-only，刷前強制備份當前槽位 \`boot\` 至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`（保留最新 3 份，失敗即中止）。
             4. **第 4 層**：\`NezhaTuner v2.0.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動建立 \`disable\`）。
@@ -445,7 +487,7 @@ jobs:
           - **KMI-Safe BBRv3 (\`tcp_bbr3\`)**：\`${BBRV3_ENABLE}\`（與 \`bbr\` / \`cubic\` / \`westwood\` 並存，零修改 \`tcp_sock\`/\`rate_sample\` 偏移）。
           - **安全修補**：完整整合 \`CVE-2026-43499\` + \`CVE-2026-53166\` (\`74e144274af3\`) rtmutex 修補；移除 \`-fno-stack-protector\` 與全域 \`-Wno-error\`。
           - **HyperOS / AOSP 精簡化**：HyperOS 預設關閉 Re-Kernel（避免干擾原生 Millet 墓碑，NoActive 用戶可手動開關）；嚴格不啟用 \`CONFIG_ZRAM=y\`、透明代理、Droidspaces 與 KPM。
-          - **NezhaTuner v2.0.0（含 KernelSU WebUI 開關面板）**：全面改為 \`logcat -b events\` 事件驅動、依 \`nezha-w-oss\` 原廠 \`xiaomi_touch_type_common.h\` 與 \`syna_xiaomi_driver.c\` 重校 300Hz 觸控採樣／濕手高靈敏度／邊緣防誤觸、支援 \`mi_disp\` HBM/CABC/DC 調光、變焦環全域映射與充電上限控制。
+          - **NezhaTuner v2.0.0（含 KernelSU WebUI 開關面板）**：全面改為 FIFO 事件驅動、依 \`nezha-w-oss\` 原廠 \`xiaomi_touch_type_common.h\` 與 \`syna_xiaomi_driver.c\` 重校 300Hz 觸控採樣／濕手高靈敏度／邊緣防誤觸、支援 \`mi_disp\` HBM/CABC/DC 調光、變焦環全域映射與充電上限控制。
 
           ### SHA256 校驗
           \`\`\`text
