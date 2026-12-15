@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>NezhaTuner v2.0 — Xiaomi 17 Ultra</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>NezhaTuner <span class="badge">v2.0</span></h1>
+      <p class="subtitle">Xiaomi 17 Ultra (nezha / SM8850) 事件驅動控制面板</p>
+    </div>
+    <button id="btn-refresh" class="icon-btn" title="重新整理狀態">↻ 刷新</button>
+  </header>
+
+  <main class="container">
+    <!-- 即時狀態儀表 -->
+    <section class="card">
+      <div class="card-title">即時核心與硬體狀態</div>
+      <div class="metrics-grid">
+        <div class="metric">
+          <span class="m-label">電池溫度</span>
+          <span id="st-temp" class="m-value">-- °C</span>
+        </div>
+        <div class="metric">
+          <span class="m-label">網路擁塞控制</span>
+          <span id="st-tcp" class="m-value">--</span>
+        </div>
+        <div class="metric">
+          <span class="m-label">目前檔位</span>
+          <span id="st-profile" class="m-value">--</span>
+        </div>
+        <div class="metric">
+          <span class="m-label">UFS 4.1 控制器</span>
+          <span id="st-ufs" class="m-value small">--</span>
+        </div>
+        <div class="metric">
+          <span class="m-label">大師變焦環</span>
+          <span id="st-ring" class="m-value">--</span>
+        </div>
+        <div class="metric">
+          <span class="m-label">防死機看門狗</span>
+          <span id="st-guard" class="m-value">--</span>
+        </div>
+      </div>
+      <div id="st-meta" class="meta-line">ROM: -- · MGLRU: -- · RFS: -- · 觸控接管: --</div>
+    </section>
+
+    <!-- 運作模式與網路救援檔 -->
+    <section class="card">
+      <div class="card-title">運作模式與網路救援檔</div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">全域調度模式</div>
+          <div class="row-desc">事件驅動自動感知前景 App，交還高通 Perf HAL / ADPF</div>
+        </div>
+        <select id="cfg-MODE" class="select">
+          <option value="auto">自動 (事件驅動)</option>
+          <option value="game">強制遊戲</option>
+          <option value="daily">強制日常</option>
+          <option value="weak_signal">弱訊號救援 (Westwood)</option>
+          <option value="crowded">擁擠基地台 (CAKE)</option>
+        </select>
+      </div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">網路演算法覆寫</div>
+          <div class="row-desc">日常 CUBIC+fq_codel、遊戲 BBRv3+fq；可手動切救援檔</div>
+        </div>
+        <select id="cfg-NET_RESCUE" class="select">
+          <option value="auto">自動切換</option>
+          <option value="weak_signal">弱訊號 (Westwood)</option>
+          <option value="crowded">擁擠場域 (BBRv3+CAKE)</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- 觸控硬體控制 (nezha-w-oss 校準) -->
+    <section class="card">
+      <div class="card-title">觸控控制（nezha-w-oss Synaptics TCM 校準）</div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">300 Hz 採樣率模式</div>
+          <div class="row-desc">Game Turbo 啟動時自動退讓避免衝突</div>
+        </div>
+        <select id="cfg-TOUCH_RATE" class="select">
+          <option value="auto">自動動態</option>
+          <option value="300">常駐 300 Hz</option>
+          <option value="eco">省電 120 Hz</option>
+        </select>
+      </div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">濕手觸控 / 薄手套高靈敏度</div>
+          <div class="row-desc">啟用 DATA_MODE_1094 (SET_THP_GLOVE_STATUS)</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="cfg-TOUCH_WET" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">邊緣防誤觸過濾檔位</div>
+          <div class="row-desc">調整 DATA_MODE_7 (Edge Filter 0–3 檔)</div>
+        </div>
+        <select id="cfg-TOUCH_EDGE" class="select">
+          <option value="0">0（關閉）</option>
+          <option value="1">1（標準）</option>
+          <option value="2">2（加強）</option>
+          <option value="3">3（最強）</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- TCL M10 顯示與 mi_disp 控制 -->
+    <section class="card" id="sec-display">
+      <div class="card-title">TCL M10 螢幕顯示（mi_disp）<span id="tag-disp" class="pill">探測中</span></div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">戶外 HBM 激發亮度</div>
+          <div class="row-desc">電池超過 42 °C 自動安全降回保護</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="cfg-DISP_HBM" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">CABC 內容自適應背光</div>
+          <div class="row-desc">DISP_FEATURE_CABC (ID 28)</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="cfg-DISP_CABC" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">DC 防頻閃調光</div>
+          <div class="row-desc">DISP_FEATURE_DC (ID 8)</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="cfg-DISP_DC" />
+          <span class="slider"></span>
+        </label>
+      </div>
+    </section>
+
+    <!-- 大師變焦環與電池充電保護 -->
+    <section class="card">
+      <div class="card-title">徠卡大師變焦環 & 充電保護</div>
+      <div class="row" id="row-ring">
+        <div class="row-info">
+          <div class="row-title">變焦環全域映射 <span id="tag-ring" class="pill">探測中</span></div>
+          <div class="row-desc">進入小米相機自動還原原廠無段變焦</div>
+        </div>
+        <select id="cfg-FOCUS_RING_MODE" class="select">
+          <option value="off">關閉（原廠）</option>
+          <option value="scroll">頁面捲動</option>
+          <option value="volume">音量調節</option>
+          <option value="brightness">亮度調節</option>
+        </select>
+      </div>
+      <div class="row" id="row-charge-limit">
+        <div class="row-info">
+          <div class="row-title">充電上限保護 <span id="tag-charge" class="pill">探測中</span></div>
+          <div class="row-desc">達到上限暫停充電，低於上限 3% 自動恢復</div>
+        </div>
+        <select id="cfg-CHARGE_LIMIT" class="select">
+          <option value="0">關閉（100%）</option>
+          <option value="80">80% 保護</option>
+          <option value="85">85% 保護</option>
+          <option value="90">90% 保護</option>
+        </select>
+      </div>
+      <div class="row" id="row-charge-bypass">
+        <div class="row-info">
+          <div class="row-title">旁路供電（遊戲直供）</div>
+          <div class="row-desc">暫停電池充電電流以減少邊充邊玩發熱</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="cfg-CHARGE_BYPASS" />
+          <span class="slider"></span>
+        </label>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast">已套用並即時重載</div>
+  <script src="app.js"></script>
+</body>
+</html>

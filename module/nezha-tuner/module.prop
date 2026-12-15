@@ -1,6 +1,6 @@
 id=nezha_tuner
-name=Nezha SM8850 Adaptive Tuner (Wi-Fi + CHT 4G + HyperOS/AOSP)
-version=v1.3.0
-versionCode=130
+name=Nezha SM8850 Adaptive Tuner v2.0 (Event-Driven + WebUI)
+version=v2.0.0
+versionCode=200
 author=wen2297
-description=Xiaomi 17 Ultra (nezha / SM8850) 官方澎湃與類原生 AOSP 自動適配四模式調教（官方 KernelSU 配套）：Wi-Fi 6/7 防斷流低抖動、中華電信 4G 防緩衝膨脹、MGLRU/UFS4.0/TEO 省電防掉幀、台灣常用 App 與全明星街球派對等遊戲高採樣低延遲。
+description=Xiaomi 17 Ultra (nezha / SM8850) 雙系統事件驅動調教 + KernelSU WebUI 開關面板：KMI-Safe BBRv3/RFS、UFS 4.1 動態探測、MGLRU 記憶體適配、nezha-w-oss 校準 300Hz 觸控/濕手/防誤觸、mi_disp HBM/CABC/DC 調光、變焦環全域映射、充電上限與開機熔斷看門狗。

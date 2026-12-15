@@ -1,38 +1,52 @@
 #!/system/bin/sh
-# One-tap mode cycle in KernelSU Manager: auto -> game -> tw_eco -> daily -> video -> auto
+# One-tap mode cycle in KernelSU Manager: auto -> game -> weak_signal -> crowded -> daily -> auto
 MODDIR="${0%/*}"
 CFG_DIR="/data/adb/nezha_tuner"
-MODE_FILE="$CFG_DIR/mode"
+CFG_FILE="$CFG_DIR/config.env"
 STATUS_FILE="$CFG_DIR/status.log"
+PID_FILE="$CFG_DIR/daemon.pid"
 TOUCHCTL="$MODDIR/bin/nezha_touchctl"
 
 mkdir -p "$CFG_DIR"
-CUR="$(cat "$MODE_FILE" 2>/dev/null | tr -d ' \r\n')"
+CUR="auto"
+if [ -f "$CFG_FILE" ]; then
+    CUR="$(sed -n 's/^MODE=//p' "$CFG_FILE" | head -n 1 | tr -d ' \r\n')"
+fi
 
 case "$CUR" in
-    auto|"") NEXT="game"   ; LABEL="強制遊戲模式（高採樣率 + 跟手性 + BBR/FQ 即時佇列）" ;;
-    game)    NEXT="tw_eco" ; LABEL="強制台灣 App 省電模式（LINE/蝦皮/IG/Threads 120Hz 省電低溫）" ;;
-    tw_eco)  NEXT="daily"  ; LABEL="強制日常平衡模式（一般 App 流暢 + Prime 休眠）" ;;
-    daily)   NEXT="video"  ; LABEL="強制影音極致省電模式（YouTube/Hami/動畫瘋 關 input_boost）" ;;
-    *)       NEXT="auto"   ; LABEL="智慧自動模式（自動識別 遊戲 / 影音 / 台灣 App / 日常）" ;;
+    auto|"")     NEXT="game"        ; LABEL="強制遊戲模式（300Hz 觸控 + BBRv3/FQ + RFS）" ;;
+    game)        NEXT="weak_signal" ; LABEL="弱訊號救援檔（Westwood + FQ_CODEL，捷運/地下室專用）" ;;
+    weak_signal) NEXT="crowded"     ; LABEL="擁擠基地台救援檔（BBRv3 + CAKE，人潮/跨年/演唱會專用）" ;;
+    crowded)     NEXT="daily"       ; LABEL="強制日常省電平衡模式（CUBIC + FQ_CODEL + 原廠 ADPF）" ;;
+    *)           NEXT="auto"        ; LABEL="事件驅動智慧自動模式（logcat events 即時感知）" ;;
 esac
 
-echo "$NEXT" > "$MODE_FILE"
+if [ -f "$CFG_FILE" ] && grep -q '^MODE=' "$CFG_FILE"; then
+    sed -i "s/^MODE=.*/MODE=${NEXT}/" "$CFG_FILE"
+else
+    printf 'MODE=%s\n' "$NEXT" >> "$CFG_FILE"
+fi
+
+# Notify running daemon for instant reload
+if [ -f "$PID_FILE" ]; then
+    DPID="$(cat "$PID_FILE" 2>/dev/null)"
+    [ -n "$DPID" ] && kill -USR1 "$DPID" 2>/dev/null || true
+fi
 
 echo "=============================================="
-echo " Nezha SM8850 Adaptive Tuner v1.3.0 (Wi-Fi + CHT 4G)"
+echo " Nezha SM8850 Adaptive Tuner v2.0.0"
 echo " 模式已切換為: $NEXT"
 echo " 說明: $LABEL"
 echo "=============================================="
-echo "（約 4-6 秒內生效；清單位於 $CFG_DIR/*.list）"
-sleep 5
+echo "（可於 KernelSU Manager 開啟 WebUI 面板微調全部開關）"
+sleep 2
 if [ -f "$STATUS_FILE" ]; then
     echo ""
-    echo "--- 核心、中華電信網路與排程即時狀態 ---"
+    echo "--- 即時狀態儀表 ---"
     cat "$STATUS_FILE"
 fi
 if [ -x "$TOUCHCTL" ]; then
     echo ""
-    echo "--- 小米 SM8850 觸控硬體暫存器狀態 ---"
+    echo "--- nezha-w-oss 觸控硬體暫存器 ---"
     "$TOUCHCTL" status 2>/dev/null || echo "touchctl: unavailable"
 fi

@@ -1,19 +1,31 @@
 # Xiaomi 17 Ultra (nezha / SM8850) — Common Base Kconfig Fragment
-# Shared across both Official HyperOS 4 (hyperos) and AOSP / Custom ROM (aosp) variants.
-# Official KernelSU (NO SUSFS) + Performance + Power Saving + Wi-Fi/4G Low-Jitter Networking.
+# Shared across both Official HyperOS (hyperos) and AOSP / Custom ROM (aosp) variants.
+# Official KernelSU (NO SUSFS) + KMI-Safe Performance, Security & Power Baseline.
 
 # --- Clean UTS_RELEASE (No -dirty / auto git hash) ---
 CONFIG_LOCALVERSION_AUTO=n
 
-# --- Xiaomi SM8850 Compatibility ---
+# --- Xiaomi SM8850 Compatibility & Build Hygiene ---
 CONFIG_RFKILL=y
-CONFIG_HEADERS_INSTALL=y
+CONFIG_HEADERS_INSTALL=n
+
+# --- Non-Negotiable Kernel Security & GKI KMI Red Lines ---
+CONFIG_STACKPROTECTOR_STRONG=y
+CONFIG_MODVERSIONS=y
+CONFIG_LTO_CLANG_THIN=y
+CONFIG_KASAN_HW_TAGS=y
+CONFIG_KPROBES=y
+CONFIG_HZ_250=y
+CONFIG_PREEMPT=y
+CONFIG_LIST_HARDENED=y
+CONFIG_SERIAL_AMBA_PL011_CONSOLE=y
 
 # --- Official KernelSU (NO SUSFS) ---
 CONFIG_KSU=y
 CONFIG_KSU_DEBUG=n
 
 # --- Performance, Filesystem & Memory Reclaim Optimization ---
+# NOTE: Do NOT force CONFIG_ZRAM=y on boot-only kernels (vendor_dlkm loads zram.ko/mi_memory.ko)
 CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
 CONFIG_LRU_GEN=y
 CONFIG_LRU_GEN_ENABLED=y
@@ -31,18 +43,17 @@ CONFIG_PM_WAKELOCKS_GC=y
 CONFIG_TMPFS_XATTR=y
 CONFIG_TMPFS_POSIX_ACL=y
 
-# --- TCP Congestion Control Suite ---
+# --- Streamlined TCP Congestion Control Suite (CUBIC, BBR, WESTWOOD + optional KMI-safe BBR3) ---
 CONFIG_TCP_CONG_ADVANCED=y
 CONFIG_TCP_CONG_CUBIC=y
 CONFIG_TCP_CONG_BBR=y
-CONFIG_TCP_CONG_VEGAS=y
-CONFIG_TCP_CONG_NV=y
 CONFIG_TCP_CONG_WESTWOOD=y
-CONFIG_TCP_CONG_HTCP=y
-CONFIG_TCP_CONG_BRUTAL=y
+CONFIG_TCP_CONG_VEGAS=n
+CONFIG_TCP_CONG_NV=n
+CONFIG_TCP_CONG_HTCP=n
+CONFIG_TCP_CONG_BRUTAL=n
 
 # --- Low-Latency / Anti-Bufferbloat Queue Disciplines ---
-# fq_codel default for daily Wi-Fi/4G, fq for BBR gaming pacing, cake available
 CONFIG_NET_SCH_FQ=y
 CONFIG_NET_SCH_FQ_CODEL=y
 CONFIG_NET_SCH_CAKE=y

@@ -1,0 +1,17 @@
+# Heavy 3D Games List (full CPU cluster allocation when battery < 41.5C)
+# Light/mid games in games.list default to capped Prime cores (cpu0=4, cpu6=0..1) for cooler thermals.
+com.miHoYo.GenshinImpact
+com.miHoYo.Yuanshen
+com.kurogame.wutheringwaves.global
+com.kurogame.mingchao
+com.HoYoverse.Nap
+com.HoYoverse.hkrpgoversea
+com.miHoYo.hkrpg
+com.tencent.ig
+com.pubg.krmobile
+com.rekoo.pubgm
+com.vng.pubgmobile
+com.activision.callofduty.shooter
+com.garena.game.codm
+com.garena.game.df
+com.proximabeta.mf.uamo

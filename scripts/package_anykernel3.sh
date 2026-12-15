@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Verify compiled kernel Image/.config for the target variant (hyperos or aosp)
-# and package a boot-only AnyKernel3 zip with ARM64-v8a binaries.
+# Layer 1 Anti-Brick Gate + Boot-only ARM64 AnyKernel3 Packager
+# Verifies Image binary type/size, strict .config red lines, Module.symvers/KMI integrity,
+# and packages AnyKernel3 zip with KMI generation tag (KMI5-HyperOS3 / KMI6-HyperOS4).
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../configs/sm8850_base.env
@@ -13,16 +14,25 @@ OUT_DIR="${2:?Usage: $0 <workspace_dir> <out_dir> <dist_dir>}"
 DIST_DIR="${3:?Usage: $0 <workspace_dir> <out_dir> <dist_dir>}"
 
 KERNEL_VARIANT="${KERNEL_VARIANT:-hyperos}"
+KERNEL_BRANCH="${KERNEL_BRANCH:-android16-6.12-2026-03}"
+KMI_LABEL="${KMI_LABEL:-KMI6-HyperOS4}"
+ADIOS_ENABLE="${ADIOS_ENABLE:-true}"
+REKERNEL_ENABLE="${REKERNEL_ENABLE:-false}"
+BBRV3_ENABLE="${BBRV3_ENABLE:-true}"
+QPACE_EXP="${QPACE_EXP:-false}"
+BBG_ENABLE="${BBG_ENABLE:-false}"
+
 if [[ "$KERNEL_VARIANT" == "aosp" ]]; then
   VARIANT_TAG="AOSP"
   VARIANT_TITLE="AOSP / LineageOS Custom ROM"
 else
   VARIANT_TAG="HyperOS"
-  VARIANT_TITLE="Official HyperOS 4"
+  VARIANT_TITLE="Official HyperOS (${KMI_LABEL})"
 fi
 
 IMAGE="$OUT_DIR/arch/arm64/boot/Image"
 DOT_CONFIG="$OUT_DIR/.config"
+SYMVERS="$OUT_DIR/Module.symvers"
 
 if [[ ! -f "$IMAGE" ]]; then
   echo "[ERROR] Compiled kernel Image not found: $IMAGE" >&2
@@ -33,19 +43,44 @@ if [[ ! -f "$DOT_CONFIG" ]]; then
   exit 1
 fi
 
-echo "[+] Verifying kernel Image & .config (variant: $KERNEL_VARIANT / $VARIANT_TITLE)..."
+echo "[+] [Layer 1 Gate] Verifying Image binary, size, .config, and KMI (${VARIANT_TITLE})..."
+
+# 1. Verify Image binary type & sane size bounds (15 MB - 80 MB)
+IMG_FILE_INFO="$(file "$IMAGE")"
+echo "    Image type: $IMG_FILE_INFO"
+if ! grep -Eq 'Linux kernel ARM64 boot executable|ARM64' <<<"$IMG_FILE_INFO"; then
+  echo "[ERROR] Compiled Image is not a valid ARM64 boot executable!" >&2
+  exit 1
+fi
+
+IMG_SIZE_BYTES="$(stat -c '%s' "$IMAGE")"
+IMG_SIZE_MB=$((IMG_SIZE_BYTES / 1024 / 1024))
+echo "    Image size: ${IMG_SIZE_BYTES} bytes (${IMG_SIZE_MB} MB)"
+if (( IMG_SIZE_BYTES < 15 * 1024 * 1024 || IMG_SIZE_BYTES > 80 * 1024 * 1024 )); then
+  echo "[ERROR] Kernel Image size (${IMG_SIZE_MB} MB) outside safe 15-80 MB bounds!" >&2
+  exit 1
+fi
+
 KERNEL_BANNER="$(strings -a "$IMAGE" | grep -m 1 '^Linux version ' || true)"
 if [[ -z "$KERNEL_BANNER" ]]; then
   echo "[ERROR] Could not locate Linux version banner in $IMAGE" >&2
   exit 1
 fi
-echo "    Banner: $KERNEL_BANNER"
-
 KERNEL_RELEASE="$(awk '{print $3}' <<<"$KERNEL_BANNER")"
+echo "    Banner:  $KERNEL_BANNER"
 echo "    Release: $KERNEL_RELEASE"
 
-# Common mandatory config assertions
+# 2. Mandatory common security, KMI & feature assertions
 for cfg in \
+  CONFIG_STACKPROTECTOR_STRONG=y \
+  CONFIG_MODVERSIONS=y \
+  CONFIG_LTO_CLANG_THIN=y \
+  CONFIG_KASAN_HW_TAGS=y \
+  CONFIG_KPROBES=y \
+  CONFIG_HZ_250=y \
+  CONFIG_PREEMPT=y \
+  CONFIG_LIST_HARDENED=y \
+  CONFIG_SERIAL_AMBA_PL011_CONSOLE=y \
   CONFIG_KSU=y \
   CONFIG_RFKILL=y \
   CONFIG_NET_SCH_FQ=y \
@@ -54,43 +89,78 @@ for cfg in \
   CONFIG_LRU_GEN_ENABLED=y \
   CONFIG_PM_WAKELOCKS_GC=y \
   CONFIG_NTFS3_FS=y; do
-  grep -Fxq "$cfg" "$DOT_CONFIG" || { echo "[ERROR] $cfg missing in .config!" >&2; exit 1; }
+  grep -Fxq "$cfg" "$DOT_CONFIG" || { echo "[ERROR] Mandatory option $cfg missing in .config!" >&2; exit 1; }
 done
 
-# Variant-specific assertions
+# 3. Conditional feature assertions
+if [[ "$ADIOS_ENABLE" == "true" ]]; then
+  grep -Fxq 'CONFIG_MQ_IOSCHED_ADIOS=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_MQ_IOSCHED_ADIOS=y missing!" >&2; exit 1; }
+fi
+if [[ "$BBRV3_ENABLE" == "true" ]]; then
+  grep -Fxq 'CONFIG_TCP_CONG_BBR3=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_TCP_CONG_BBR3=y missing!" >&2; exit 1; }
+fi
+if [[ "$QPACE_EXP" == "true" ]]; then
+  grep -Fxq 'CONFIG_QCOM_QPACE_EXP=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_QCOM_QPACE_EXP=y missing!" >&2; exit 1; }
+fi
+
+# 4. Variant-specific assertions
 if [[ "$KERNEL_VARIANT" == "aosp" ]]; then
-  for acfg in CONFIG_NTSYNC=y CONFIG_PID_NS=y CONFIG_USER_NS=y CONFIG_POSIX_MQUEUE=y CONFIG_DEVTMPFS=y; do
+  for acfg in CONFIG_CGROUP_FREEZER=y CONFIG_NTSYNC=y CONFIG_POSIX_MQUEUE=y CONFIG_DEVTMPFS=y CONFIG_BT_HCIVHCI=y; do
     grep -Fxq "$acfg" "$DOT_CONFIG" || { echo "[ERROR] AOSP option $acfg missing in .config!" >&2; exit 1; }
   done
   if grep -Fxq 'CONFIG_REKERNEL=y' "$DOT_CONFIG"; then
-    echo "[ERROR] CONFIG_REKERNEL=y should be disabled on AOSP variant!" >&2
+    echo "[ERROR] CONFIG_REKERNEL=y must be disabled on AOSP variant!" >&2
     exit 1
   fi
 else
-  if [[ "${REKERNEL_ENABLE:-true}" == "true" ]]; then
-    grep -Fxq 'CONFIG_REKERNEL=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_REKERNEL=y missing on HyperOS variant!" >&2; exit 1; }
+  if [[ "$REKERNEL_ENABLE" == "true" ]]; then
+    grep -Fxq 'CONFIG_REKERNEL=y' "$DOT_CONFIG" || { echo "[ERROR] CONFIG_REKERNEL=y missing when REKERNEL_ENABLE=true!" >&2; exit 1; }
+  else
+    if grep -Fxq 'CONFIG_REKERNEL=y' "$DOT_CONFIG"; then
+      echo "[ERROR] CONFIG_REKERNEL=y unexpectedly enabled when REKERNEL_ENABLE=false!" >&2
+      exit 1
+    fi
   fi
 fi
 
-# Strictly verify SUSFS is NOT enabled
-if grep -q '^CONFIG_KSU_SUSFS=y' "$DOT_CONFIG"; then
-  echo "[ERROR] CONFIG_KSU_SUSFS=y was unexpectedly enabled!" >&2
+# 5. Strictly forbidden options (SUSFS, built-in ZRAM conflict, transparent proxy, Droidspaces, unused TCP)
+for forbidden in \
+  CONFIG_KSU_SUSFS=y \
+  CONFIG_ZRAM=y \
+  CONFIG_IP_SET=y \
+  CONFIG_IP6_NF_NAT=y \
+  CONFIG_SYSVIPC=y \
+  CONFIG_TCP_CONG_BRUTAL=y; do
+  if grep -Fxq "$forbidden" "$DOT_CONFIG"; then
+    echo "[ERROR] Forbidden option $forbidden was unexpectedly enabled!" >&2
+    exit 1
+  fi
+done
+
+# 6. KMI / Module.symvers integrity gate (and stgdiff if available)
+if [[ -f "$SYMVERS" ]]; then
+  SYM_COUNT="$(wc -l < "$SYMVERS")"
+  echo "    Module.symvers exported symbols: ${SYM_COUNT}"
+  if (( SYM_COUNT < 1000 )); then
+    echo "[ERROR] Module.symvers appears truncated (${SYM_COUNT} symbols)!" >&2
+    exit 1
+  fi
+  for kmi_sym in tcp_register_congestion_control tcp_unregister_congestion_control drm_atomic_helper_check_modeset; do
+    if ! awk '{print $2}' "$SYMVERS" | grep -Fxq "$kmi_sym"; then
+      echo "[ERROR] Core KMI symbol '${kmi_sym}' missing from Module.symvers!" >&2
+      exit 1
+    fi
+  done
+  if command -v stgdiff >/dev/null 2>&1 && [[ -f "$WORKDIR/common/android/abi_gki_aarch64.stg" && -f "$OUT_DIR/vmlinux.stg" ]]; then
+    echo "[+] Running stgdiff KMI ABI comparison..."
+    stgdiff --stg "$WORKDIR/common/android/abi_gki_aarch64.stg" "$OUT_DIR/vmlinux.stg" --format small
+  fi
+else
+  echo "[ERROR] Module.symvers not generated in $OUT_DIR!" >&2
   exit 1
 fi
 
-echo "[+] Kernel verification passed for ${VARIANT_TITLE} (Official KernelSU, NO SUSFS)."
-
-# Optional KPM (KPatch-Next) kernel patching
-if [[ "${KPM_ENABLE:-false}" == "true" ]]; then
-  echo "[+] Applying KPatch-Next (KPM) to kernel Image..."
-  KPM_DIR="$WORKDIR/kpm"
-  mkdir -p "$KPM_DIR"
-  curl -fsSL -o "$KPM_DIR/kptools-linux" "https://github.com/KernelSU-Next/KPatch-Next/releases/latest/download/kptools-linux"
-  curl -fsSL -o "$KPM_DIR/kpimg-linux" "https://github.com/KernelSU-Next/KPatch-Next/releases/latest/download/kpimg-linux"
-  chmod +x "$KPM_DIR/kptools-linux"
-  "$KPM_DIR/kptools-linux" -p -i "$IMAGE" -k "$KPM_DIR/kpimg-linux" -o "$KPM_DIR/Image.kpm"
-  mv -f "$KPM_DIR/Image.kpm" "$IMAGE"
-fi
+echo "[+] [Layer 1 Gate] PASSED for ${VARIANT_TITLE} (Official KernelSU, NO SUSFS)."
 
 # Fetch pinned AnyKernel3
 AK3_DIR="$WORKDIR/AnyKernel3"
@@ -104,8 +174,10 @@ rm -f "$AK3_DIR"/Image* "$AK3_DIR"/zImage* "$AK3_DIR"/dtb "$AK3_DIR"/*.img
 MAGISK_DIR="$WORKDIR/magisk_tools"
 mkdir -p "$MAGISK_DIR"
 MAGISK_APK="$MAGISK_DIR/Magisk-${MAGISK_VERSION}.apk"
-echo "[+] Downloading Magisk ${MAGISK_VERSION} for ARM64-v8a AnyKernel3 tools..."
-curl -fsSL -o "$MAGISK_APK" "$MAGISK_APK_URL"
+if [[ ! -f "$MAGISK_APK" ]]; then
+  echo "[+] Downloading Magisk ${MAGISK_VERSION} for ARM64-v8a AnyKernel3 tools..."
+  curl -fsSL -o "$MAGISK_APK" "$MAGISK_APK_URL"
+fi
 printf '%s  %s\n' "$MAGISK_APK_SHA256" "$MAGISK_APK" | sha256sum -c -
 
 unzip -o -q "$MAGISK_APK" \
@@ -125,7 +197,7 @@ file "$AK3_DIR/tools/busybox" "$AK3_DIR/tools/magiskboot" | grep -q 'ARM aarch64
   exit 1
 }
 
-# Install Image, variant-stamped anykernel.sh, optional tuner module, and build metadata
+# Install Image, variant-stamped anykernel.sh, companion tuner module, and build metadata
 cp -f "$IMAGE" "$AK3_DIR/Image"
 sed "s|__VARIANT_TITLE__|${VARIANT_TITLE}|g" "$REPO_ROOT/anykernel3/anykernel.sh" > "$AK3_DIR/anykernel.sh"
 if [[ -f "$DIST_DIR/NezhaTuner-SM8850-KSU.zip" ]]; then
@@ -138,31 +210,34 @@ KSU_VER_STR="${KSU_VERSION:-unknown}"
 
 cat > "$AK3_DIR/BUILD_INFO.txt" <<EOF
 Device: Xiaomi 17 Ultra (nezha) / SM8850
-Edition: ${VARIANT_TITLE} (${VARIANT_TAG})
-Kernel Release: $KERNEL_RELEASE
-Kernel Banner: $KERNEL_BANNER
-Base Branch: ${KERNEL_BRANCH:-android16-6.12-2026-03}
-MiCode Reference: MiCode/Xiaomi_Kernel_OpenSource (popsicle-w-oss @ ${MICODE_COMMIT:-unknown})
+Edition: ${VARIANT_TITLE} (${VARIANT_TAG} / ${KMI_LABEL})
+Kernel Release: ${KERNEL_RELEASE}
+Kernel Banner: ${KERNEL_BANNER}
+Base Branch: ${KERNEL_BRANCH}
+MiCode Reference: MiCode nezha-w-oss (Xiaomi_Kernel_OpenSource @ ${MICODE_COMMIT:-unknown})
 Root Solution: Official KernelSU (tiann/KernelSU) ${KSU_TAG_STR} (version ${KSU_VER_STR}, NO SUSFS)
-Variant Highlights:
-  - Freezing Strategy: $( [[ "$KERNEL_VARIANT" == "aosp" ]] && echo "Pure AOSP cgroup v2 Cached App Freezer (Re-Kernel disabled for zero Binder hook overhead)" || echo "Re-Kernel + Netlink (${REKERNEL_ENABLE:-true}) for HyperOS Millet/Freezer/NoActive" )
-  - AOSP / Linux Extensions: $( [[ "$KERNEL_VARIANT" == "aosp" ]] && echo "NTSync (/dev/ntsync), PID/IPC/USER Namespaces, POSIX MQueue, devtmpfs, HCI VHCI" || echo "Standard HyperOS GKI KMI profile" )
-Common Features:
-  - ADIOS I/O Scheduler: ${ADIOS_ENABLE:-true}
-  - LZ4 1.10.0 + ZSTD 1.5.7 + NTFS3 Read/Write: enabled
-  - Wakelock GC + MGLRU + TEO cpuidle + Baseband-guard: enabled
-  - Advanced Netfilter/IPSet/IPv6 NAT + fq_codel/fq/cake: enabled
-  - Adaptive 4-Tier Tuner v1.3.0 (Wi-Fi Stability + CHT 4G LTE + TW Apps + HyperOS/AOSP Auto-Detect): bundled
-  - SUSFS: disabled (explicitly excluded)
-Build Time: $BUILD_TIME
+Security & Anti-Brick Gates:
+  - StackProtector Strong + KASAN HW Tags + ThinLTO + Modversions: verified
+  - CVE-2026-43499 + CVE-2026-53166 rtmutex fix: verified
+  - QEMU ARM64 Boot Smoke Test: verified
+  - AnyKernel3 Pre-Flash Auto-Backup (boot-only, nezha device-locked): enabled
+Variant & Feature Flags:
+  - Re-Kernel: ${REKERNEL_ENABLE} (HyperOS default off; AOSP always off)
+  - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE}
+  - ADIOS I/O Scheduler: ${ADIOS_ENABLE}
+  - Baseband-guard (pinned ${BBG_COMMIT}): ${BBG_ENABLE}
+  - QPaCE Experimental (qpace-canoe): ${QPACE_EXP}
+  - LZ4 1.10.0 (ARMv8 ASM) + ZSTD 1.5.7 + NTFS3: enabled
+  - Companion Module: NezhaTuner v2.0.0 (Event-Driven + WebUI + nezha-w-oss calibrated)
+Build Time: ${BUILD_TIME}
 EOF
 
-if [[ -f "$WORKDIR/micode-popsicle-w-oss-manifest.txt" ]]; then
-  cp -f "$WORKDIR/micode-popsicle-w-oss-manifest.txt" "$AK3_DIR/MICODE_REF.txt"
+if [[ -f "$WORKDIR/micode-nezha-w-oss-manifest.txt" ]]; then
+  cp -f "$WORKDIR/micode-nezha-w-oss-manifest.txt" "$AK3_DIR/MICODE_REF.txt"
 fi
 
 mkdir -p "$DIST_DIR"
-ZIP_NAME="AnyKernel3-Xiaomi17Ultra-nezha-${VARIANT_TAG}-${KERNEL_RELEASE}-KSU-${KSU_TAG_STR}.zip"
+ZIP_NAME="AnyKernel3-Xiaomi17Ultra-nezha-${VARIANT_TAG}-${KMI_LABEL}-${KERNEL_RELEASE}-KSU-${KSU_TAG_STR}.zip"
 ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 
 pushd "$AK3_DIR" >/dev/null
@@ -193,6 +268,7 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
   echo "kernel_release=$KERNEL_RELEASE" >> "$GITHUB_OUTPUT"
   echo "variant_tag=$VARIANT_TAG" >> "$GITHUB_OUTPUT"
+  echo "kmi_label=$KMI_LABEL" >> "$GITHUB_OUTPUT"
 fi
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"

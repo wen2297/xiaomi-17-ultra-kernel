@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Sync MiCode/Xiaomi_Kernel_OpenSource (popsicle-w-oss) reference metadata
-# for Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 4).
+# Sync MiCode nezha-w-oss reference metadata across all 7 official Xiaomi 17 Ultra
+# open-source repositories without cloning full upstream trees into this project.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../configs/sm8850_base.env
@@ -11,39 +11,51 @@ source "$REPO_ROOT/configs/sm8850_base.env"
 WORKDIR="${1:?Usage: $0 <workspace_dir> <manifest_output_file>}"
 OUT_MANIFEST="${2:?Usage: $0 <workspace_dir> <manifest_output_file>}"
 
-MICODE_DIR="$WORKDIR/micode-popsicle-w-oss"
-rm -rf "$MICODE_DIR"
+mkdir -p "$WORKDIR" "$(dirname "$OUT_MANIFEST")"
 
-echo "[+] Cloning MiCode reference ($MICODE_BRANCH)..."
-git clone --depth=1 --branch "$MICODE_BRANCH" "$MICODE_REPO" "$MICODE_DIR"
+echo "[+] Querying MiCode ${MICODE_BRANCH} HEAD commits across ${#MICODE_REPOS[@]} official repositories..."
 
-MICODE_SHA="$(git -C "$MICODE_DIR" rev-parse HEAD)"
-MICODE_DATE="$(git -C "$MICODE_DIR" log -1 --format=%ci)"
-MICODE_SUBJECT="$(git -C "$MICODE_DIR" log -1 --format=%s)"
-ACK_SHA_CONTENT="$(cat "$MICODE_DIR/android/ACK_SHA" 2>/dev/null || echo 'N/A')"
-CLANG_CONST="$(grep '^CLANG_VERSION=' "$MICODE_DIR/build.config.constants" 2>/dev/null || echo 'N/A')"
+PRIMARY_SHA="unknown"
+REPO_SUMMARY=""
+for repo in "${MICODE_REPOS[@]}"; do
+  sha="$(git ls-remote "https://github.com/${repo}.git" "refs/heads/${MICODE_BRANCH}" 2>/dev/null | awk '{print $1}' | head -n 1 || true)"
+  sha="${sha:-unavailable}"
+  echo "    - ${repo} (${MICODE_BRANCH}): ${sha}"
+  REPO_SUMMARY="${REPO_SUMMARY}${repo}=${sha}"$'\n'
+  if [[ "$repo" == "MiCode/Xiaomi_Kernel_OpenSource" ]]; then
+    PRIMARY_SHA="$sha"
+  fi
+done
 
-mkdir -p "$(dirname "$OUT_MANIFEST")"
+RAW_BASE="https://raw.githubusercontent.com/MiCode/Xiaomi_Kernel_OpenSource/${MICODE_BRANCH}"
+MAKEFILE_HEAD="$(curl -fsSL "${RAW_BASE}/Makefile" 2>/dev/null | head -n 6 || echo 'N/A')"
+ACK_SHA_CONTENT="$(curl -fsSL "${RAW_BASE}/android/ACK_SHA" 2>/dev/null || echo 'N/A')"
+BUILD_CONSTANTS="$(curl -fsSL "${RAW_BASE}/build.config.constants" 2>/dev/null || echo 'N/A')"
+NEZHA_CFG="$(curl -fsSL "${RAW_BASE}/build.config.msm.nezha" 2>/dev/null || echo 'N/A')"
+
 {
-  echo "=== MiCode Xiaomi SM8850 Reference Manifest ==="
-  echo "Repository: $MICODE_REPO"
-  echo "Branch: $MICODE_BRANCH"
-  echo "Commit: $MICODE_SHA"
-  echo "Date: $MICODE_DATE"
-  echo "Subject: $MICODE_SUBJECT"
-  echo "Toolchain Constant: $CLANG_CONST"
+  echo "=== MiCode Xiaomi 17 Ultra (nezha / SM8850) Official Open-Source Reference Manifest ==="
+  echo "Branch: ${MICODE_BRANCH}"
+  echo "Synced At: $(TZ='Asia/Taipei' date +'%Y-%m-%d %H:%M:%S %Z')"
   echo ""
-  echo "--- android/ACK_SHA ---"
+  echo "--- 7 Official Repositories (${MICODE_BRANCH}) ---"
+  printf '%s' "$REPO_SUMMARY"
+  echo ""
+  echo "--- Xiaomi_Kernel_OpenSource Makefile (top 6 lines) ---"
+  echo "$MAKEFILE_HEAD"
+  echo ""
+  echo "--- Xiaomi_Kernel_OpenSource build.config.constants ---"
+  echo "$BUILD_CONSTANTS"
+  echo ""
+  echo "--- Xiaomi_Kernel_OpenSource android/ACK_SHA ---"
   echo "$ACK_SHA_CONTENT"
   echo ""
-  echo "--- configs/popsicle_perf.bzl ---"
-  cat "$MICODE_DIR/configs/popsicle_perf.bzl" 2>/dev/null || echo "(not found)"
-  echo ""
-  echo "--- drivers/xiaomi modules ---"
-  ls -1 "$MICODE_DIR/drivers/xiaomi" 2>/dev/null || echo "(not found)"
+  echo "--- Xiaomi_Kernel_OpenSource build.config.msm.nezha ---"
+  echo "$NEZHA_CFG"
 } > "$OUT_MANIFEST"
 
-echo "[+] MiCode reference synced: $MICODE_SHA ($MICODE_BRANCH)"
+echo "[+] MiCode ${MICODE_BRANCH} reference synced (Xiaomi_Kernel_OpenSource=${PRIMARY_SHA})."
 if [[ -n "${GITHUB_ENV:-}" ]]; then
-  echo "MICODE_COMMIT=$MICODE_SHA" >> "$GITHUB_ENV"
+  echo "MICODE_COMMIT=${PRIMARY_SHA}" >> "$GITHUB_ENV"
+  echo "MICODE_BRANCH=${MICODE_BRANCH}" >> "$GITHUB_ENV"
 fi

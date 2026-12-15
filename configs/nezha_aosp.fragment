@@ -1,23 +1,16 @@
 # Xiaomi 17 Ultra (nezha / SM8850) — Variant 2: AOSP / Custom ROM Fragment
 # Tailored for LineageOS / PixelOS / Evolution X / YAAP / Paranoid Android on SM8850.
 # All options verified 100% KABI-safe with Xiaomi SM8850 vendor_dlkm (walt/kgsl/qca_cld3).
+# Strictly excludes transparent proxy (IP_SET/IP6_NF_NAT), Droidspaces (SYSVIPC/PID_NS/USER_NS), and KPM.
 
-# Use pure AOSP native cgroup v2 Cached App Freezer without Re-Kernel Binder hook overhead
+# Pure AOSP native cgroup v2 Cached App Freezer without Re-Kernel Binder hook overhead
 CONFIG_CGROUP_FREEZER=y
 CONFIG_REKERNEL=n
 
 # Windows NT Synchronization Primitive (/dev/ntsync for Winlator / MiceWine / Proton gaming)
 CONFIG_NTSYNC=y
 
-# Full KABI-safe Linux Namespaces, POSIX IPC & devtmpfs for AOSP containers / chroot / Termux
-CONFIG_NAMESPACES=y
-CONFIG_PID_NS=y
-CONFIG_IPC_NS=y
-CONFIG_USER_NS=y
+# KABI-safe POSIX IPC, devtmpfs & Virtual Bluetooth HCI
 CONFIG_POSIX_MQUEUE=y
 CONFIG_DEVTMPFS=y
-
-# Extended Netfilter & Virtual Bluetooth HCI support for AOSP advanced networking/debugging
-CONFIG_NETFILTER_XT_TARGET_LOG=y
-CONFIG_NETFILTER_XT_MATCH_RECENT=y
 CONFIG_BT_HCIVHCI=y

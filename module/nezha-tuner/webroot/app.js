@@ -1,0 +1,163 @@
+(() => {
+  const CFG_FILE = "/data/adb/nezha_tuner/config.env";
+  const STATUS_FILE = "/data/adb/nezha_tuner/status.log";
+  const PID_FILE = "/data/adb/nezha_tuner/daemon.pid";
+
+  const CHECKBOX_KEYS = ["TOUCH_WET", "DISP_HBM", "DISP_CABC", "DISP_DC", "CHARGE_BYPASS"];
+  const SELECT_KEYS = ["MODE", "NET_RESCUE", "TOUCH_RATE", "TOUCH_EDGE", "FOCUS_RING_MODE", "CHARGE_LIMIT"];
+
+  let toastTimer = null;
+
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2000);
+  }
+
+  function ksuExec(cmd) {
+    return new Promise((resolve, reject) => {
+      if (typeof window.ksu === "undefined" || typeof window.ksu.exec !== "function") {
+        reject(new Error("KernelSU WebUI bridge unavailable"));
+        return;
+      }
+      const cbName = "__nezha_cb_" + Date.now() + "_" + Math.floor(Math.random() * 100000);
+      window[cbName] = (errno, stdout, stderr) => {
+        delete window[cbName];
+        if (errno === 0) {
+          resolve(stdout || "");
+        } else {
+          reject(new Error(stderr || "exec failed (" + errno + ")"));
+        }
+      };
+      try {
+        window.ksu.exec(cmd, "{}", cbName);
+      } catch (e) {
+        delete window[cbName];
+        reject(e);
+      }
+    });
+  }
+
+  function parseKV(text) {
+    const map = {};
+    (text || "").split(/\r?\n/).forEach((line) => {
+      const idx = line.indexOf("=");
+      if (idx > 0) {
+        const k = line.slice(0, idx).trim();
+        const v = line.slice(idx + 1).trim();
+        if (k && !k.startsWith("#")) map[k] = v;
+      }
+    });
+    return map;
+  }
+
+  function setPill(id, supported, okText, naText) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = supported ? okText : naText;
+    el.className = "pill " + (supported ? "ok" : "na");
+  }
+
+  function renderStatus(st) {
+    const setText = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = val || "--";
+    };
+
+    const tempStr = st.batt_temp_c ? `${st.batt_temp_c} °C (${st.batt_cap || "--"}%)` : "-- °C";
+    setText("st-temp", tempStr);
+    setText("st-tcp", `${st.tcp_cong || "--"} / ${st.default_qdisc || "--"}`);
+    setText("st-profile", `${st.active_profile || "--"} (${st.thermal_state || "normal"})`);
+    setText("st-ufs", st.ufs_path && st.ufs_path !== "unsupported"
+      ? `${st.ufs_path.replace("/sys/devices/platform/", "")} (h8=${st.ufs_auto_hibern8 || "n/a"})`
+      : "未偵測到 UFS 節點");
+    setText("st-ring", st.focus_ring_state || "unsupported");
+    setText("st-guard", st.boot_guard === "0" ? "正常 (0/2)" : `計數 ${st.boot_guard || "?"}/2`);
+
+    setText(
+      "st-meta",
+      `ROM: ${st.rom_type || "--"} · MGLRU: ${st.mglru_min_ttl_ms || "--"}ms · RFS: ${st.rfs_entries || "--"} · 觸控: ${st.touch_owner || "--"}`
+    );
+
+    const dispOk = st.mi_disp_support === "supported";
+    setPill("tag-disp", dispOk, "已支援", "節點不支援");
+    ["cfg-DISP_HBM", "cfg-DISP_CABC", "cfg-DISP_DC"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = !dispOk;
+    });
+
+    const ringOk = st.focus_ring_state === "detected";
+    setPill("tag-ring", ringOk, "已偵測", "無變焦環硬體");
+    const ringSel = document.getElementById("cfg-FOCUS_RING_MODE");
+    if (ringSel) ringSel.disabled = !ringOk;
+
+    const chgOk = st.charge_control && st.charge_control !== "unsupported";
+    setPill("tag-charge", chgOk, st.charge_control || "已支援", "節點不支援");
+    const chgLim = document.getElementById("cfg-CHARGE_LIMIT");
+    const chgByp = document.getElementById("cfg-CHARGE_BYPASS");
+    if (chgLim) chgLim.disabled = !chgOk;
+    if (chgByp) chgByp.disabled = !chgOk;
+  }
+
+  function renderConfig(cfg) {
+    CHECKBOX_KEYS.forEach((k) => {
+      const el = document.getElementById("cfg-" + k);
+      if (el) el.checked = cfg[k] === "1";
+    });
+    SELECT_KEYS.forEach((k) => {
+      const el = document.getElementById("cfg-" + k);
+      if (el && cfg[k] !== undefined) el.value = cfg[k];
+    });
+  }
+
+  async function loadAll() {
+    try {
+      const [stRaw, cfgRaw] = await Promise.all([
+        ksuExec(`cat "${STATUS_FILE}" 2>/dev/null || true`),
+        ksuExec(`cat "${CFG_FILE}" 2>/dev/null || true`)
+      ]);
+      renderStatus(parseKV(stRaw));
+      renderConfig(parseKV(cfgRaw));
+    } catch (e) {
+      showToast("請於 KernelSU Manager WebUI 開啟");
+    }
+  }
+
+  async function saveConfig() {
+    const lines = [];
+    SELECT_KEYS.forEach((k) => {
+      const el = document.getElementById("cfg-" + k);
+      if (el) lines.push(`${k}=${el.value}`);
+    });
+    CHECKBOX_KEYS.forEach((k) => {
+      const el = document.getElementById("cfg-" + k);
+      if (el) lines.push(`${k}=${el.checked ? "1" : "0"}`);
+    });
+
+    const payload = lines.join("\\n") + "\\n";
+    const cmd = `mkdir -p /data/adb/nezha_tuner && printf '${payload}' > "${CFG_FILE}" && if [ -f "${PID_FILE}" ]; then kill -USR1 "$(cat "${PID_FILE}")" 2>/dev/null || true; fi`;
+    try {
+      await ksuExec(cmd);
+      showToast("設定已儲存並即時生效");
+      setTimeout(loadAll, 800);
+    } catch (e) {
+      showToast("寫入失敗：" + e.message);
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    CHECKBOX_KEYS.concat(SELECT_KEYS).forEach((k) => {
+      const el = document.getElementById("cfg-" + k);
+      if (el) el.addEventListener("change", saveConfig);
+    });
+    const refreshBtn = document.getElementById("btn-refresh");
+    if (refreshBtn) refreshBtn.addEventListener("click", () => {
+      loadAll();
+      showToast("狀態已更新");
+    });
+    loadAll();
+  });
+})();

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build static ARM64 nezha_touchctl binary and package NezhaTuner-SM8850-KSU.zip
+# Build static ARM64 nezha_touchctl binary and package NezhaTuner-SM8850-KSU.zip (v2.0.0 + WebUI)
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="${1:?Usage: $0 <dist_dir>}"
@@ -13,9 +13,9 @@ mkdir -p "$DIST_DIR"
 rm -rf "$STAGE_DIR" "$OUT_ZIP"
 mkdir -p "$STAGE_DIR/bin"
 
-echo "[+] Compiling static ARM64 nezha_touchctl..."
+echo "[+] Compiling static ARM64 nezha_touchctl (nezha-w-oss calibrated)..."
 if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
-  aarch64-linux-gnu-gcc -static -Os -Wall -Wextra -s \
+  aarch64-linux-gnu-gcc -static -Os -Wall -Wextra -Werror -s \
     "$MOD_SRC/src/nezha_touchctl.c" \
     -o "$STAGE_DIR/bin/nezha_touchctl"
 else
@@ -36,9 +36,14 @@ cp -f "$MOD_SRC/module.prop" \
       "$MOD_SRC/uninstall.sh" \
       "$MOD_SRC/nezha-tunerd.sh" \
       "$MOD_SRC/games.list" \
+      "$MOD_SRC/games_heavy.list" \
       "$MOD_SRC/videos.list" \
       "$MOD_SRC/tw_apps.list" \
       "$STAGE_DIR/"
+
+if [[ -d "$MOD_SRC/webroot" ]]; then
+  cp -a "$MOD_SRC/webroot" "$STAGE_DIR/webroot"
+fi
 
 chmod 755 "$STAGE_DIR/bin/nezha_touchctl" \
           "$STAGE_DIR/customize.sh" \
@@ -54,5 +59,5 @@ popd >/dev/null
 unzip -t "$OUT_ZIP" >/dev/null
 rm -rf "$STAGE_DIR"
 
-echo "[+] Built Official KernelSU companion module: $OUT_ZIP"
+echo "[+] Built Official KernelSU v2.0.0 companion module (with WebUI): $OUT_ZIP"
 ls -lh "$OUT_ZIP"

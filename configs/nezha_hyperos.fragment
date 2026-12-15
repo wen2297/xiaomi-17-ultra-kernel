@@ -1,5 +1,6 @@
-# Xiaomi 17 Ultra (nezha / SM8850) — Variant 1: Official HyperOS 4 Fragment
-# Tailored for Xiaomi HyperOS 4 (Millet / Mi Tombstone / Freezer / NoActive integration).
+# Xiaomi 17 Ultra (nezha / SM8850) — Variant 1: Official HyperOS Fragment
+# Default: Re-Kernel disabled to avoid interfering with native Xiaomi Millet tombstone.
+# Can be enabled on demand via CI input rekernel_enable=true for NoActive users.
+# Strictly excludes Rust Binder and BORE scheduler to preserve HyperOS stability & KMI.
 
-CONFIG_REKERNEL=y
-CONFIG_REKERNEL_NETWORK=y
+CONFIG_REKERNEL=n
