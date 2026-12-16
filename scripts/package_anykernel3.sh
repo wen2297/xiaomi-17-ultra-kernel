@@ -179,8 +179,12 @@ if [[ -n "$SYMVERS" && -f "$SYMVERS" ]]; then
     exit 1
   fi
   for kmi_sym in tcp_register_congestion_control tcp_unregister_congestion_control drm_atomic_helper_check_modeset; do
-    if ! awk '{print $2}' "$SYMVERS" | grep -Fxq "$kmi_sym"; then
+    if ! awk -v sym="$kmi_sym" '$2 == sym { found=1; exit } END { exit (found ? 0 : 1) }' "$SYMVERS"; then
       echo "[ERROR] Core KMI symbol '${kmi_sym}' missing from ${SYMVERS_NAME}!" >&2
+      echo "--- ${SYMVERS_NAME} head ---" >&2
+      head -n 3 "$SYMVERS" >&2 || true
+      echo "--- grep ${kmi_sym} ---" >&2
+      grep -F "$kmi_sym" "$SYMVERS" | head -n 3 >&2 || true
       exit 1
     fi
   done
@@ -226,9 +230,10 @@ chmod 755 "$AK3_DIR/tools/busybox" "$AK3_DIR/tools/magiskboot" "$AK3_DIR/tools/m
 
 # Verify EVERY AnyKernel3 binary individually is ARM aarch64
 for ak_tool in busybox magiskboot magiskpolicy; do
-  if ! file "$AK3_DIR/tools/$ak_tool" | grep -q 'ARM aarch64'; then
+  ak_tool_info="$(file "$AK3_DIR/tools/$ak_tool")"
+  if ! grep -q 'ARM aarch64' <<<"$ak_tool_info"; then
     echo "[ERROR] AnyKernel3 tool '$ak_tool' is NOT ARM aarch64!" >&2
-    file "$AK3_DIR/tools/$ak_tool" >&2
+    echo "$ak_tool_info" >&2
     exit 1
   fi
 done

@@ -23,11 +23,12 @@ else
   exit 1
 fi
 
-file "$STAGE_DIR/bin/nezha_touchctl" | grep -q 'ARM aarch64' || {
+TOUCHCTL_INFO="$(file "$STAGE_DIR/bin/nezha_touchctl")"
+if ! grep -q 'ARM aarch64' <<<"$TOUCHCTL_INFO"; then
   echo "[ERROR] nezha_touchctl is not ARM aarch64!" >&2
-  file "$STAGE_DIR/bin/nezha_touchctl" >&2
+  echo "$TOUCHCTL_INFO" >&2
   exit 1
-}
+fi
 
 cp -f "$MOD_SRC/module.prop" \
       "$MOD_SRC/customize.sh" \

@@ -28,7 +28,8 @@ for repo in "${MICODE_REPOS[@]}"; do
 done
 
 RAW_BASE="https://raw.githubusercontent.com/MiCode/Xiaomi_Kernel_OpenSource/${MICODE_BRANCH}"
-MAKEFILE_HEAD="$(curl -fsSL "${RAW_BASE}/Makefile" 2>/dev/null | head -n 6 || echo 'N/A')"
+MAKEFILE_RAW="$(curl -fsSL "${RAW_BASE}/Makefile" 2>/dev/null || true)"
+MAKEFILE_HEAD="$( [[ -n "$MAKEFILE_RAW" ]] && head -n 6 <<<"$MAKEFILE_RAW" || echo 'N/A' )"
 ACK_SHA_CONTENT="$(curl -fsSL "${RAW_BASE}/android/ACK_SHA" 2>/dev/null || echo 'N/A')"
 BUILD_CONSTANTS="$(curl -fsSL "${RAW_BASE}/build.config.constants" 2>/dev/null || echo 'N/A')"
 NEZHA_CFG="$(curl -fsSL "${RAW_BASE}/build.config.msm.nezha" 2>/dev/null || echo 'N/A')"

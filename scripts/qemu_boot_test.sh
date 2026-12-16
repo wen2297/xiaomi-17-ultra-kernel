@@ -28,14 +28,17 @@ prepare_arm64_busybox() {
   unzip -o -q "$magisk_apk" 'lib/arm64-v8a/libbusybox.so' -d "$magisk_dir"
 
   ARM64_BUSYBOX="$magisk_dir/lib/arm64-v8a/libbusybox.so"
-  if ! file "$ARM64_BUSYBOX" | grep -q 'ARM aarch64'; then
+  local bb_file_info bb_phdrs
+  bb_file_info="$(file "$ARM64_BUSYBOX")"
+  if ! grep -q 'ARM aarch64' <<<"$bb_file_info"; then
     echo "[ERROR] BusyBox binary is NOT ARM aarch64! Refusing to run broken initramfs." >&2
-    file "$ARM64_BUSYBOX" >&2
+    echo "$bb_file_info" >&2
     exit 1
   fi
-  if readelf -l "$ARM64_BUSYBOX" 2>/dev/null | grep -q 'INTERP'; then
+  bb_phdrs="$(readelf -l "$ARM64_BUSYBOX" 2>/dev/null || true)"
+  if grep -q 'INTERP' <<<"$bb_phdrs"; then
     echo "[ERROR] BusyBox binary is dynamically linked (PT_INTERP found); static ARM64 binary required!" >&2
-    readelf -l "$ARM64_BUSYBOX" >&2
+    echo "$bb_phdrs" >&2
     exit 1
   fi
   echo "    -> Verified static ARM64-v8a BusyBox: $ARM64_BUSYBOX"
