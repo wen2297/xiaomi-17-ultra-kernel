@@ -35,9 +35,11 @@ CONFIG_ZRAM_MULTI_COMP=y
 CONFIG_ZRAM_WRITEBACK=y
 CONFIG_NTFS3_FS=y
 
-# --- Power Saving Optimization ---
+# --- Power Saving & KMI-Safe Overhead Trimming ---
 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
 CONFIG_PM_WAKELOCKS_GC=y
+CONFIG_WQ_WATCHDOG=n
+CONFIG_PID_IN_CONTEXTIDR=n
 
 # --- Mountify / tmpfs xattr & POSIX ACL support ---
 CONFIG_TMPFS_XATTR=y

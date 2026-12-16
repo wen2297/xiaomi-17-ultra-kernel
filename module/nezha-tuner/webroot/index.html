@@ -9,8 +9,8 @@
 <body>
   <header class="topbar">
     <div>
-      <h1>NezhaTuner <span class="badge">v2.0</span></h1>
-      <p class="subtitle">Xiaomi 17 Ultra (nezha / SM8850) 事件驅動控制面板</p>
+      <h1>NezhaTuner <span class="badge">v2.1</span></h1>
+      <p class="subtitle">Xiaomi 17 Ultra (nezha / SM8850) 事件驅動控制與實機體檢面板</p>
     </div>
     <button id="btn-refresh" class="icon-btn" title="重新整理狀態">↻ 刷新</button>
   </header>
@@ -18,34 +18,34 @@
   <main class="container">
     <!-- 即時狀態儀表 -->
     <section class="card">
-      <div class="card-title">即時核心與硬體狀態</div>
+      <div class="card-title">即時核心與實機體檢儀表 <span id="st-pstore" class="pill ok">pstore 正常</span></div>
       <div class="metrics-grid">
         <div class="metric">
           <span class="m-label">電池溫度</span>
           <span id="st-temp" class="m-value">-- °C</span>
         </div>
         <div class="metric">
-          <span class="m-label">網路擁塞控制</span>
-          <span id="st-tcp" class="m-value">--</span>
+          <span class="m-label">網路擁塞控制 / Wi-Fi 省電</span>
+          <span id="st-tcp" class="m-value small">--</span>
         </div>
         <div class="metric">
-          <span class="m-label">目前檔位</span>
-          <span id="st-profile" class="m-value">--</span>
+          <span class="m-label">目前檔位 / 核心鎖定</span>
+          <span id="st-profile" class="m-value small">--</span>
+        </div>
+        <div class="metric">
+          <span class="m-label">I/O 排程 / ADIOS 節點</span>
+          <span id="st-io" class="m-value small">--</span>
         </div>
         <div class="metric">
           <span class="m-label">UFS 4.1 控制器</span>
           <span id="st-ufs" class="m-value small">--</span>
         </div>
         <div class="metric">
-          <span class="m-label">大師變焦環</span>
-          <span id="st-ring" class="m-value">--</span>
-        </div>
-        <div class="metric">
-          <span class="m-label">防死機看門狗</span>
-          <span id="st-guard" class="m-value">--</span>
+          <span class="m-label">大師變焦環 / 防死機看門狗</span>
+          <span id="st-ring-guard" class="m-value small">--</span>
         </div>
       </div>
-      <div id="st-meta" class="meta-line">ROM: -- · MGLRU: -- · RFS: -- · 觸控接管: --</div>
+      <div id="st-meta" class="meta-line">ROM: -- · cpuidle: -- · MGLRU: -- · RFS: -- · 觸控: --</div>
     </section>
 
     <!-- 運作模式與網路救援檔 -->

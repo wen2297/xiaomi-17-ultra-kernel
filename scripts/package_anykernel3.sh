@@ -17,6 +17,7 @@ KERNEL_VARIANT="${KERNEL_VARIANT:-hyperos}"
 KERNEL_BRANCH="${KERNEL_BRANCH:-android16-6.12-2026-03}"
 KMI_LABEL="${KMI_LABEL:-KMI6-HyperOS4}"
 ADIOS_ENABLE="${ADIOS_ENABLE:-true}"
+ADIOS_EFFECTIVE="${ADIOS_EFFECTIVE:-$ADIOS_ENABLE}"
 REKERNEL_ENABLE="${REKERNEL_ENABLE:-false}"
 BBRV3_ENABLE="${BBRV3_ENABLE:-true}"
 QPACE_EXP="${QPACE_EXP:-false}"
@@ -62,7 +63,7 @@ verify_dot_config() {
   done
 
   # Conditional feature assertions
-  if [[ "$ADIOS_ENABLE" == "true" ]]; then
+  if [[ "$ADIOS_EFFECTIVE" == "true" ]]; then
     grep -Fxq 'CONFIG_MQ_IOSCHED_ADIOS=y' "$dot_config" || { echo "[ERROR] CONFIG_MQ_IOSCHED_ADIOS=y missing!" >&2; exit 1; }
   fi
   if [[ "$BBRV3_ENABLE" == "true" ]]; then
@@ -265,11 +266,11 @@ Security & Anti-Brick Gates:
 Variant & Feature Flags:
   - Re-Kernel: ${REKERNEL_ENABLE} (HyperOS default off; AOSP always off)
   - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE}
-  - ADIOS I/O Scheduler: ${ADIOS_ENABLE}
+  - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE}
   - Baseband-guard (pinned ${BBG_COMMIT}): ${BBG_ENABLE}
   - QPaCE Experimental (qpace-canoe): ${QPACE_EXP}
   - LZ4 1.10.0 (ARMv8 ASM) + ZSTD 1.5.7 + NTFS3: enabled
-  - Companion Module: NezhaTuner v2.0.0 (FIFO Event-Driven + WebUI + nezha-w-oss calibrated)
+  - Companion Module: NezhaTuner v2.1.0 (FIFO Event-Driven + WebUI + nezha-w-oss calibrated)
 Build Time: ${BUILD_TIME}
 EOF
 

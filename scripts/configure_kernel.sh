@@ -124,9 +124,17 @@ else
   kcfg --set-str DEFAULT_TCP_CONG "cubic"
 fi
 
-# 4. ADIOS I/O scheduler
+# 4. ADIOS I/O scheduler (auto-detect presence in block/Kconfig.iosched for pure AOSP branches)
+ADIOS_EFFECTIVE="false"
 if [[ "$ADIOS_ENABLE" == "true" ]]; then
-  kcfg --enable MQ_IOSCHED_ADIOS --enable MQ_IOSCHED_DEFAULT_ADIOS
+  if [[ -f "$COMMON_DIR/block/Kconfig.iosched" ]] && grep -q '^config MQ_IOSCHED_ADIOS' "$COMMON_DIR/block/Kconfig.iosched"; then
+    kcfg --enable MQ_IOSCHED_ADIOS --enable MQ_IOSCHED_DEFAULT_ADIOS
+    ADIOS_EFFECTIVE="true"
+  else
+    echo "[WARN] MQ_IOSCHED_ADIOS not found in block/Kconfig.iosched (pure AOSP branch); auto-disabling ADIOS."
+    kcfg --disable MQ_IOSCHED_ADIOS --disable MQ_IOSCHED_DEFAULT_ADIOS
+    ADIOS_EFFECTIVE="false"
+  fi
 else
   kcfg --disable MQ_IOSCHED_ADIOS --disable MQ_IOSCHED_DEFAULT_ADIOS
 fi
@@ -161,10 +169,12 @@ else
   echo "[+] AutoFDO disabled (AUTOFDO_ENABLE=${AUTOFDO_ENABLE}); using ThinLTO for fast build."
 fi
 
-# 9. Enforce strict red lines (disable SUSFS, transparent proxy, Droidspaces, KPM, headers install, unused TCP)
+# 9. Enforce strict red lines & KMI-safe trimming (preserve SOFTLOCKUP_DETECTOR, KASAN_HW_TAGS, KFENCE, SCHEDSTATS, FTRACE, ZRAM=m)
 kcfg \
   --disable KSU_SUSFS \
   --disable HEADERS_INSTALL \
+  --disable WQ_WATCHDOG \
+  --disable PID_IN_CONTEXTIDR \
   --disable IP_SET \
   --disable IP6_NF_NAT \
   --disable IP6_NF_TARGET_MASQUERADE \
@@ -184,6 +194,7 @@ fi
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "KMI_GEN=${KMI_GEN}" >> "$GITHUB_ENV"
   echo "KMI_LABEL=${KMI_LABEL}" >> "$GITHUB_ENV"
+  echo "ADIOS_EFFECTIVE=${ADIOS_EFFECTIVE}" >> "$GITHUB_ENV"
 fi
 
-echo "[+] gki_defconfig configured cleanly: KMI=${KMI_LABEL}, variant=${KERNEL_VARIANT}, BBRv3=${BBRV3_ENABLE}, ReKernel=${REKERNEL_ENABLE}, QPaCE=${QPACE_EXP}."
+echo "[+] gki_defconfig configured cleanly: KMI=${KMI_LABEL}, variant=${KERNEL_VARIANT}, ADIOS=${ADIOS_EFFECTIVE}, BBRv3=${BBRV3_ENABLE}, ReKernel=${REKERNEL_ENABLE}, QPaCE=${QPACE_EXP}."

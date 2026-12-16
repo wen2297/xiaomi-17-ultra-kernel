@@ -6,7 +6,7 @@ CFG_DIR="/data/adb/nezha_tuner"
 mkdir -p "$CFG_DIR"
 
 ui_print "=============================================="
-ui_print " Nezha SM8850 Adaptive Tuner v2.0.0"
+ui_print " Nezha SM8850 Adaptive Tuner v2.1.0"
 ui_print " 事件驅動架構 + nezha-w-oss 硬體校準 + WebUI"
 ui_print " BBRv3/RFS + 300Hz 觸控 + mi_disp + 熔斷看門狗"
 ui_print "=============================================="

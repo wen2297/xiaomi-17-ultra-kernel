@@ -69,17 +69,21 @@
 
     const tempStr = st.batt_temp_c ? `${st.batt_temp_c} °C (${st.batt_cap || "--"}%)` : "-- °C";
     setText("st-temp", tempStr);
-    setText("st-tcp", `${st.tcp_cong || "--"} / ${st.default_qdisc || "--"}`);
-    setText("st-profile", `${st.active_profile || "--"} (${st.thermal_state || "normal"})`);
+    setText("st-tcp", `${st.tcp_cong || "--"} / ${st.default_qdisc || "--"} · PS:${st.wifi_powersave || "n/a"}`);
+    setText("st-profile", `${st.active_profile || "--"} (${st.thermal_state || "normal"}) · min:${st.core_min_cpus || "--"}`);
+    setText("st-io", `${st.io_sched || "--"} (${st.adios_read_node || "n/a"})`);
     setText("st-ufs", st.ufs_path && st.ufs_path !== "unsupported"
       ? `${st.ufs_path.replace("/sys/devices/platform/", "")} (h8=${st.ufs_auto_hibern8 || "n/a"})`
       : "未偵測到 UFS 節點");
-    setText("st-ring", st.focus_ring_state || "unsupported");
-    setText("st-guard", st.boot_guard === "0" ? "正常 (0/2)" : `計數 ${st.boot_guard || "?"}/2`);
+    const guardStr = st.boot_guard === "0" ? "正常(0/2)" : `計數(${st.boot_guard || "?"}/2)`;
+    setText("st-ring-guard", `${st.focus_ring_state || "n/a"} · ${guardStr}`);
+
+    const pstoreDetected = st.pstore_crash === "detected";
+    setPill("st-pstore", !pstoreDetected, "pstore 正常", "⚠ 偵測到上次當機日誌");
 
     setText(
       "st-meta",
-      `ROM: ${st.rom_type || "--"} · MGLRU: ${st.mglru_min_ttl_ms || "--"}ms · RFS: ${st.rfs_entries || "--"} · 觸控: ${st.touch_owner || "--"}`
+      `ROM: ${st.rom_type || "--"} · idle: ${st.cpuidle_gov || "--"} · MGLRU: ${st.mglru_min_ttl_ms || "--"}ms · RFS: ${st.rfs_entries || "--"} · 觸控: ${st.touch_owner || "--"}`
     );
 
     const dispOk = st.mi_disp_support === "supported";

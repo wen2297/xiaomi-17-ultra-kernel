@@ -1,9 +1,11 @@
 #!/system/bin/sh
-# Nezha SM8850 Adaptive Tuner Daemon v2.0.0 (FIFO Event-Driven Route B+)
+# Nezha SM8850 Adaptive Tuner Daemon v2.1.0 (FIFO Event-Driven Route B+)
+# - Zero-fork shell built-in reads + app-switch deduplication (skip redundant daily/status writes)
 # - Named pipe (events.fifo) + exec 3<> avoids subshell variable loss & SIGUSR1 races
-# - Zero screen-off wakeups when not charging (45s TICK skipped in deep sleep)
-# - Caches & restores stock core_ctl/min_cpus & TCP thresholds on game exit / sleep
-# - Delta-only state caching for network qdisc, Wi-Fi powersave, touch, mi_disp, ring, charge
+# - Fixes screen-off charge limit auto-resume on "Not charging" / LAST_CHARGE_SUSPENDED=1
+# - Dynamic ADIOS 3 latency tuning (lat_target_read / read_lat_target)
+# - Aggressive screen-off UFS 1.5ms hibern8 + batched VM writeback + smart cpuidle (keep qcom-lpm)
+# - Hardware health telemetry: io_sched, adios_read_node, core_min_cpus, pstore_crash
 
 MODDIR="${0%/*}"
 CFG_DIR="/data/adb/nezha_tuner"
@@ -34,6 +36,15 @@ w() {
         chmod 644 "$1" 2>/dev/null || true
     fi
     [ -w "$1" ] && printf '%s\n' "$2" > "$1" 2>/dev/null || true
+}
+
+# Pure-shell single-line reader (zero fork+exec)
+read_line() {
+    _rl_out=""
+    if [ -r "$1" ]; then
+        IFS= read -r _rl_out < "$1" 2>/dev/null || true
+    fi
+    _rl_out="${_rl_out%$(printf '\r')}"
 }
 
 # Write uclamp across both legacy /dev/cpuctl and cgroup v2 /sys/fs/cgroup
@@ -76,6 +87,16 @@ for cand in \
         break
     fi
 done
+
+# Dynamically probe ADIOS 3 latency nodes (prefer lat_target_read, fallback read_lat_target)
+ADIOS_READ_NODE="n/a"
+ADIOS_HAS_WIN="0"
+if [ -e /sys/block/sda/queue/iosched/lat_target_read ]; then
+    ADIOS_READ_NODE="lat_target_read"
+elif [ -e /sys/block/sda/queue/iosched/read_lat_target ]; then
+    ADIOS_READ_NODE="read_lat_target"
+fi
+[ -e /sys/block/sda/queue/iosched/global_latency_window ] && ADIOS_HAS_WIN="1"
 
 # Compute RAM-aware MGLRU min_ttl_ms (12GB -> 1000ms, 16GB+ -> 1500ms)
 MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)"
@@ -134,22 +155,60 @@ if [ -z "$CHARGE_NODE" ] && [ -e /sys/class/power_supply/battery/charging_enable
     CHARGE_NODE_TYPE="charging_enabled"
 fi
 
+# Pure-shell battery readers (zero fork+exec)
 get_batt_temp_deci() {
-    t="$(tr -dc '0-9-' < /sys/class/power_supply/battery/temp 2>/dev/null)"
-    [ -n "$t" ] && printf '%s' "$t" || printf '0'
+    read_line /sys/class/power_supply/battery/temp
+    case "$_rl_out" in
+        ""|*[!0-9-]*) printf '0' ;;
+        *)           printf '%s' "$_rl_out" ;;
+    esac
 }
 
 get_batt_cap() {
-    c="$(tr -dc '0-9' < /sys/class/power_supply/battery/capacity 2>/dev/null)"
-    [ -n "$c" ] && printf '%s' "$c" || printf '50'
+    read_line /sys/class/power_supply/battery/capacity
+    case "$_rl_out" in
+        ""|*[!0-9]*) printf '50' ;;
+        *)           printf '%s' "$_rl_out" ;;
+    esac
 }
 
 get_batt_status() {
-    tr -d ' \r\n' < /sys/class/power_supply/battery/status 2>/dev/null || printf 'Unknown'
+    read_line /sys/class/power_supply/battery/status
+    if [ -n "$_rl_out" ]; then
+        printf '%s' "$_rl_out"
+    else
+        printf 'Unknown'
+    fi
 }
 
-# Load unified WebUI config.env with safe defaults
+get_io_sched() {
+    read_line /sys/block/sda/queue/scheduler
+    case "$_rl_out" in
+        *\[*\]*)
+            _s="${_rl_out#*\[}"
+            printf '%s' "${_s%%\]*}"
+            ;;
+        *)
+            printf '%s' "${_rl_out:-n/a}"
+            ;;
+    esac
+}
+
+# Load unified WebUI config.env with mtime tracking
+LAST_CFG_MTIME=""
 load_config() {
+    force_load="${1:-0}"
+    cur_mtime=""
+    if [ -f "$CFG_FILE" ]; then
+        cur_mtime="$(stat -c '%Y' "$CFG_FILE" 2>/dev/null || echo '1')"
+    fi
+    if [ "$force_load" != "1" ] && [ -n "$LAST_CFG_MTIME" ] && [ "$cur_mtime" = "$LAST_CFG_MTIME" ]; then
+        CFG_CHANGED="0"
+        return 0
+    fi
+    CFG_CHANGED="1"
+    LAST_CFG_MTIME="$cur_mtime"
+
     MODE="auto"
     NET_RESCUE="auto"
     TOUCH_RATE="auto"
@@ -182,6 +241,24 @@ load_config() {
     fi
 }
 
+# Delta-cached ADIOS 3 latency tuning across UFS sd* devices
+LAST_ADIOS_SIG=""
+apply_adios_tuning() {
+    win_ns="$1"
+    read_ns="$2"
+    [ "$ADIOS_READ_NODE" = "n/a" ] && [ "$ADIOS_HAS_WIN" = "0" ] && return 0
+
+    sig="${win_ns}|${read_ns}"
+    [ "$sig" = "$LAST_ADIOS_SIG" ] && return 0
+
+    for blk in /sys/block/sd*; do
+        [ -d "$blk/queue/iosched" ] || continue
+        [ "$ADIOS_HAS_WIN" = "1" ] && w "$blk/queue/iosched/global_latency_window" "$win_ns"
+        [ "$ADIOS_READ_NODE" != "n/a" ] && w "$blk/queue/iosched/$ADIOS_READ_NODE" "$read_ns"
+    done
+    LAST_ADIOS_SIG="$sig"
+}
+
 # Delta-cached network stack: only re-apply tc qdisc when qdisc or cong actually changes
 LAST_QDISC=""
 LAST_CONG=""
@@ -200,7 +277,8 @@ apply_net_stack() {
     for devpath in /sys/class/net/wlan* /sys/class/net/rmnet_data*; do
         [ -d "$devpath" ] || continue
         iface="${devpath##*/}"
-        state="$(cat "$devpath/operstate" 2>/dev/null)"
+        read_line "$devpath/operstate"
+        state="$_rl_out"
 
         qcnt=0
         for rps in "$devpath"/queues/rx-*/rps_cpus; do
@@ -235,7 +313,8 @@ set_wifi_powersave() {
     for devpath in /sys/class/net/wlan*; do
         [ -d "$devpath" ] || continue
         iface="${devpath##*/}"
-        state="$(cat "$devpath/operstate" 2>/dev/null)"
+        read_line "$devpath/operstate"
+        state="$_rl_out"
         [ "$state" = "up" ] || [ "$state" = "unknown" ] || continue
 
         if command -v iw >/dev/null 2>&1; then
@@ -277,7 +356,6 @@ apply_touch_controls() {
     if [ "$prof" = "game" ]; then
         "$TOUCHCTL" game >/dev/null 2>&1 || true
     else
-        # Only reset game mode if leaving game or not locking 300Hz
         case "$LAST_TOUCH_SIG" in
             game\|*|"") "$TOUCHCTL" daily >/dev/null 2>&1 || true ;;
         esac
@@ -380,7 +458,7 @@ apply_charge_control() {
     fi
 }
 
-# One-time boot baseline + cache stock core_ctl & TCP values for clean restoration
+# One-time boot baseline + cache stock core_ctl & TCP values + smart cpuidle fallback
 ORIG_CPU0_MIN="0"
 ORIG_CPU6_MIN="0"
 ORIG_NOTSENT_LOWAT="131072"
@@ -388,21 +466,27 @@ ORIG_LIMIT_OUT="262144"
 
 apply_common_baseline() {
     # Cache stock defaults BEFORE any game profile ever modifies them
-    val="$(tr -dc '0-9' < /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 2>/dev/null)"
-    [ -n "$val" ] && ORIG_CPU0_MIN="$val"
-    val="$(tr -dc '0-9' < /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 2>/dev/null)"
-    [ -n "$val" ] && ORIG_CPU6_MIN="$val"
-    val="$(tr -dc '0-9' < /proc/sys/net/ipv4/tcp_notsent_lowat 2>/dev/null)"
-    [ -n "$val" ] && ORIG_NOTSENT_LOWAT="$val"
-    val="$(tr -dc '0-9' < /proc/sys/net/ipv4/tcp_limit_output_bytes 2>/dev/null)"
-    [ -n "$val" ] && ORIG_LIMIT_OUT="$val"
+    read_line /sys/devices/system/cpu/cpu0/core_ctl/min_cpus
+    case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_CPU0_MIN="$_rl_out" ;; esac
+    read_line /sys/devices/system/cpu/cpu6/core_ctl/min_cpus
+    case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_CPU6_MIN="$_rl_out" ;; esac
+    read_line /proc/sys/net/ipv4/tcp_notsent_lowat
+    case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_NOTSENT_LOWAT="$_rl_out" ;; esac
+    read_line /proc/sys/net/ipv4/tcp_limit_output_bytes
+    case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_LIMIT_OUT="$_rl_out" ;; esac
+
+    # Smart cpuidle governor: upgrade generic "menu" -> "teo", strictly preserve "qcom-lpm"
+    read_line /sys/devices/system/cpu/cpuidle/current_governor
+    if [ "$_rl_out" = "menu" ] && grep -qw 'teo' /sys/devices/system/cpu/cpuidle/available_governors 2>/dev/null; then
+        w /sys/devices/system/cpu/cpuidle/current_governor teo
+    fi
 
     w /proc/sys/kernel/sched_schedstats 0
     w /proc/sys/kernel/printk_devkmsg off
     w /sys/kernel/tracing/tracing_on 0
 
     w /proc/sys/vm/page-cluster 0
-    w /proc/sys/vm/stat_interval 15
+    w /proc/sys/vm/stat_interval 30
     w /proc/sys/vm/compaction_proactiveness 0
     w /proc/sys/vm/watermark_boost_factor 0
     w /proc/sys/vm/watermark_scale_factor 40
@@ -455,11 +539,15 @@ restore_stock_core_and_tcp() {
     w /proc/sys/net/ipv4/tcp_limit_output_bytes "$ORIG_LIMIT_OUT"
 }
 
-# Screen-off deep sleep profile: restores stock core_ctl/TCP & enables Wi-Fi powersave
+# Screen-off deep sleep profile: aggressive 1.5ms UFS hibern8 + batched VM writeback
 apply_sleep_profile() {
     restore_stock_core_and_tcp
     w /sys/module/workqueue/parameters/power_efficient Y
-    [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 5000
+    [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 1500
+    w /proc/sys/vm/stat_interval 60
+    w /proc/sys/vm/dirty_writeback_centisecs 6000
+    w /proc/sys/vm/dirty_expire_centisecs 3000
+    apply_adios_tuning 20000000 2000000
     w_uclamp background cpu.uclamp.max 15
     w_uclamp system-background cpu.uclamp.max 15
     apply_net_stack fq_codel cubic
@@ -473,7 +561,11 @@ apply_daily_profile() {
     restore_stock_core_and_tcp
     w /sys/module/workqueue/parameters/power_efficient Y
     [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 5000
+    w /proc/sys/vm/stat_interval 30
+    w /proc/sys/vm/dirty_writeback_centisecs 1500
+    w /proc/sys/vm/dirty_expire_centisecs 3000
     w /sys/kernel/mm/lru_gen/min_ttl_ms "$MGLRU_TTL_MS"
+    apply_adios_tuning 20000000 2000000
     w_uclamp background cpu.uclamp.max 30
     w_uclamp system-background cpu.uclamp.max 30
 
@@ -488,14 +580,18 @@ apply_daily_profile() {
     apply_touch_controls daily
 }
 
-# Game profile: core tiering + >41.5C thermal step-down + Wi-Fi zero-sleep
+# Game profile: core tiering + >41.5C thermal step-down + ADIOS 8ms/1ms + Wi-Fi zero-sleep
 apply_game_profile() {
     game_tier="$1"
     temp_deci="$2"
     net_override="$3"
 
     [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 20000
+    w /proc/sys/vm/stat_interval 15
+    w /proc/sys/vm/dirty_writeback_centisecs 1500
+    w /proc/sys/vm/dirty_expire_centisecs 3000
     w /sys/kernel/mm/lru_gen/min_ttl_ms "$MGLRU_TTL_MS"
+    apply_adios_tuning 8000000 1000000
     w_uclamp background cpu.uclamp.max 20
     w_uclamp system-background cpu.uclamp.max 20
 
@@ -531,15 +627,48 @@ write_status() {
     TEMP_DECI="$(get_batt_temp_deci)"
     TEMP_C="$((TEMP_DECI / 10)).$(( (TEMP_DECI < 0 ? -TEMP_DECI : TEMP_DECI) % 10 ))"
     BATT_CAP="$(get_batt_cap)"
-    GUARD_VAL="$(tr -dc '0-9' < "$GUARD_FILE" 2>/dev/null)"
-    [ -z "$GUARD_VAL" ] && GUARD_VAL="0"
+
+    read_line "$GUARD_FILE"
+    GUARD_VAL="${_rl_out:-0}"
+
+    read_line /proc/sys/net/ipv4/tcp_congestion_control
+    CUR_TCP="${_rl_out:-n/a}"
+    read_line /proc/sys/net/core/default_qdisc
+    CUR_QDISC="${_rl_out:-n/a}"
+    read_line /proc/sys/net/core/rps_sock_flow_entries
+    CUR_RFS="${_rl_out:-n/a}"
+    read_line /sys/devices/system/cpu/cpuidle/current_governor
+    CUR_IDLE="${_rl_out:-n/a}"
+    read_line /sys/kernel/mm/lru_gen/min_ttl_ms
+    CUR_MGLRU="${_rl_out:-n/a}"
+
+    CUR_H8="n/a"
+    if [ -n "$UFS_DIR" ]; then
+        read_line "$UFS_DIR/auto_hibern8"
+        CUR_H8="${_rl_out:-n/a}"
+    fi
+
+    read_line /sys/devices/system/cpu/cpu0/core_ctl/min_cpus
+    C0_MIN="${_rl_out:-n/a}"
+    read_line /sys/devices/system/cpu/cpu6/core_ctl/min_cpus
+    C6_MIN="${_rl_out:-n/a}"
+
+    IO_SCHED="$(get_io_sched)"
+    if [ -s /sys/fs/pstore/console-ramoops-0 ]; then
+        PSTORE_CRASH="detected"
+    else
+        PSTORE_CRASH="clean"
+    fi
 
     PANEL_STR="n/a"
-    [ -n "$MI_DISP_PANEL" ] && PANEL_STR="$(head -n 1 "$MI_DISP_PANEL" 2>/dev/null | tr -d '\r\n')"
+    if [ -n "$MI_DISP_PANEL" ]; then
+        read_line "$MI_DISP_PANEL"
+        PANEL_STR="${_rl_out:-n/a}"
+    fi
 
     {
         echo "updated=$NOW"
-        echo "version=2.0.0"
+        echo "version=2.1.0"
         echo "rom_type=$ROM_TYPE"
         echo "config_mode=$MODE"
         echo "active_profile=$CURRENT_PROFILE"
@@ -549,15 +678,18 @@ write_status() {
         echo "batt_temp_c=$TEMP_C"
         echo "batt_cap=$BATT_CAP"
         echo "thermal_state=${THERMAL_STATE:-normal}"
-        echo "tcp_cong=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo n/a)"
+        echo "tcp_cong=$CUR_TCP"
         echo "bbr_algo=$BBR_ALGO"
-        echo "default_qdisc=$(cat /proc/sys/net/core/default_qdisc 2>/dev/null || echo n/a)"
+        echo "default_qdisc=$CUR_QDISC"
         echo "wifi_powersave=${LAST_WIFI_PS:-n/a}"
-        echo "rfs_entries=$(cat /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || echo n/a)"
-        echo "cpuidle_gov=$(cat /sys/devices/system/cpu/cpuidle/current_governor 2>/dev/null || echo n/a)"
-        echo "mglru_min_ttl_ms=$(cat /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null || echo n/a)"
+        echo "rfs_entries=$CUR_RFS"
+        echo "io_sched=$IO_SCHED"
+        echo "adios_read_node=$ADIOS_READ_NODE"
+        echo "core_min_cpus=${C0_MIN}/${C6_MIN}"
+        echo "cpuidle_gov=$CUR_IDLE"
+        echo "mglru_min_ttl_ms=$CUR_MGLRU"
         echo "ufs_path=${UFS_DIR:-unsupported}"
-        echo "ufs_auto_hibern8=$( [ -n "$UFS_DIR" ] && cat "$UFS_DIR/auto_hibern8" 2>/dev/null || echo n/a )"
+        echo "ufs_auto_hibern8=$CUR_H8"
         echo "touch_owner=${TOUCH_OWNER:-nezha_touchctl}"
         echo "mi_disp_support=$( [ -n "$MI_DISP_PARAM" ] && echo supported || echo unsupported )"
         echo "panel_info=$PANEL_STR"
@@ -565,23 +697,29 @@ write_status() {
         echo "focus_ring_state=$FOCUS_RING_STATE"
         echo "charge_control=$( [ -n "$CHARGE_NODE" ] && echo "$CHARGE_NODE_TYPE" || echo unsupported )"
         echo "charge_suspended=$LAST_CHARGE_SUSPENDED"
+        echo "pstore_crash=$PSTORE_CRASH"
         echo "boot_guard=$GUARD_VAL"
     } > "$STATUS_FILE"
 }
 
+LAST_APPLIED_PROFILE=""
+LAST_APPLIED_NET_OV=""
+
 reconcile_state() {
-    load_config
-    temp_deci="$(get_batt_temp_deci)"
-    apply_charge_control
-    apply_display_controls "$temp_deci"
-    apply_focus_ring_control "$CURRENT_FG"
+    force_apply="${1:-0}"
+    load_config "$force_apply"
 
     if [ "$SCREEN_ON" = "0" ]; then
-        if [ "$CURRENT_PROFILE" != "sleep" ]; then
+        if [ "$LAST_APPLIED_PROFILE" != "sleep" ] || [ "$force_apply" = "1" ]; then
+            temp_deci="$(get_batt_temp_deci)"
+            apply_charge_control
+            apply_display_controls "$temp_deci"
             CURRENT_PROFILE="sleep"
             CURRENT_REASON="screen_off"
             THERMAL_STATE="sleep"
             apply_sleep_profile
+            LAST_APPLIED_PROFILE="sleep"
+            LAST_APPLIED_NET_OV="sleep"
             write_status
         fi
         return 0
@@ -630,6 +768,19 @@ reconcile_state() {
             ;;
     esac
 
+    # App-switch deduplication: when profile, net override & config are unchanged,
+    # only update focus_ring_bridge and skip redundant sysfs/status.log writes!
+    if [ "$force_apply" != "1" ] && [ "$CFG_CHANGED" = "0" ] && \
+       [ "$target" = "$LAST_APPLIED_PROFILE" ] && [ "$net_ov" = "$LAST_APPLIED_NET_OV" ]; then
+        apply_focus_ring_control "$CURRENT_FG"
+        return 0
+    fi
+
+    temp_deci="$(get_batt_temp_deci)"
+    apply_charge_control
+    apply_display_controls "$temp_deci"
+    apply_focus_ring_control "$CURRENT_FG"
+
     CURRENT_PROFILE="$target"
     CURRENT_REASON="$reason"
     case "$target" in
@@ -640,16 +791,33 @@ reconcile_state() {
             apply_daily_profile "$net_ov"
             ;;
     esac
+    LAST_APPLIED_PROFILE="$target"
+    LAST_APPLIED_NET_OV="$net_ov"
     write_status
 }
 
-# Lightweight TICK handler (45s): zero wakeup in deep sleep unless charging
+# Lightweight TICK handler (45s):
+# - Screen-off: zero wakeup when Discharging & not suspended; always run charge control on
+#   Charging / Full / "Not charging" / LAST_CHARGE_SUSPENDED=1 so auto-resume works reliably!
 handle_tick() {
     if [ "$SCREEN_ON" = "0" ]; then
         bstat="$(get_batt_status)"
+        if [ "$bstat" = "Discharging" ] && [ "$LAST_CHARGE_SUSPENDED" = "0" ]; then
+            return 0
+        fi
         case "$bstat" in
-            Charging|Full) apply_charge_control ;;
-            *)             return 0 ;;
+            Charging|Full|"Not charging")
+                prev_chg="$LAST_CHARGE_SUSPENDED"
+                apply_charge_control
+                [ "$LAST_CHARGE_SUSPENDED" != "$prev_chg" ] && write_status
+                ;;
+            *)
+                if [ "$LAST_CHARGE_SUSPENDED" = "1" ]; then
+                    prev_chg="$LAST_CHARGE_SUSPENDED"
+                    apply_charge_control
+                    [ "$LAST_CHARGE_SUSPENDED" != "$prev_chg" ] && write_status
+                fi
+                ;;
         esac
         return 0
     fi
@@ -662,7 +830,6 @@ handle_tick() {
     apply_charge_control
     apply_display_controls "$temp_deci"
 
-    # Re-evaluate game thermal step-down if temperature crosses 41.5C
     if [ "$CURRENT_PROFILE" = "game_heavy" ] || [ "$CURRENT_PROFILE" = "game_light" ]; then
         if [ "$temp_deci" -ge 415 ] && [ "$THERMAL_STATE" != "step_down" ]; then
             w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 4
@@ -711,9 +878,10 @@ CURRENT_REASON="boot_init"
 THERMAL_STATE="normal"
 TOUCH_OWNER="nezha_touchctl"
 HBM_THROTTLED="0"
+CFG_CHANGED="1"
 
 apply_common_baseline
-reconcile_state
+reconcile_state 1
 
 # Producer 1: auto-reconnecting logcat events writer -> FIFO
 (
@@ -735,11 +903,11 @@ TICK_WRITER_PID=$!
 
 printf '%s\n%s\n' "$LOGCAT_WRITER_PID" "$TICK_WRITER_PID" > "$CHILD_PIDS_FILE"
 
-# Main zero-polling blocking event loop reading directly from FD 3 (no subshell!)
+# Main zero-polling blocking event loop reading directly from FD 3
 while IFS= read -r line <&3; do
     case "$line" in
         RELOAD)
-            reconcile_state
+            reconcile_state 1
             ;;
         TICK)
             handle_tick
@@ -752,13 +920,13 @@ while IFS= read -r line <&3; do
             else
                 SCREEN_ON="1"
             fi
-            reconcile_state
+            reconcile_state 1
             ;;
         *wm_set_resumed_activity*)
             pkg="$(printf '%s' "$line" | sed -n 's/.*\[\([0-9]*,\)\{1,2\}\([a-zA-Z0-9_.]*\)\/.*/\2/p')"
             if [ -n "$pkg" ] && [ "$pkg" != "$CURRENT_FG" ]; then
                 CURRENT_FG="$pkg"
-                reconcile_state
+                reconcile_state 0
             fi
             ;;
     esac

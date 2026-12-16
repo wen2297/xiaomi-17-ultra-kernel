@@ -137,7 +137,7 @@ jobs:
             qemu-system-arm unzip zip
           df -h
 
-      - name: Build Nezha SM8850 Adaptive Tuner v2.0.0 (FIFO Event-Driven + WebUI)
+      - name: Build Nezha SM8850 Adaptive Tuner v2.1.0 (FIFO Event-Driven + WebUI)
         run: |
           chmod +x scripts/*.sh
           scripts/build_tuner_module.sh "$GITHUB_WORKSPACE/dist"
@@ -145,30 +145,17 @@ jobs:
       - name: Configure ccache
         run: |
           echo "CCACHE_DIR=$HOME/.ccache-nezha-${{ inputs.kernel_branch }}" >> "$GITHUB_ENV"
-          echo "CCACHE_MAXSIZE=3G" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=2.2G" >> "$GITHUB_ENV"
 
       - name: Restore ccache
-        if: inputs.ccache_update
-        uses: actions/cache@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          save-always: true
-          key: ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-
-            ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-
-            ccache-nezha-${{ inputs.kernel_branch }}-
-
-      - name: Restore ccache (read-only)
-        if: ${{ !inputs.ccache_update }}
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-${{ github.run_id }}
+          key: ccache-nezha-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-${{ github.run_id }}
           restore-keys: |
-            ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-
-            ccache-nezha-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_ref }}-
-            ccache-nezha-${{ inputs.kernel_branch }}-
+            ccache-nezha-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-
+            ccache-nezha-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-
+            ccache-nezha-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-
 
       - name: Download android16-6.12 GKI source & Clang 19 / Rust / build-tools
         run: |
@@ -267,12 +254,14 @@ jobs:
           scripts/configure_kernel.sh "$GITHUB_WORKSPACE/kernel_workspace/common"
 
       - name: Pre-Flight Gate & Compile android16-6.12 GKI kernel Image (${{ matrix.variant }})
+        id: compile
         env:
           KERNEL_VARIANT: ${{ matrix.variant }}
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
           KMI_LABEL: ${{ env.KMI_LABEL }}
           KSU_TAG: ${{ steps.ksu.outputs.ksu_tag || env.KSU_TAG }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
+          ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}
           REKERNEL_ENABLE: ${{ inputs.rekernel_enable }}
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
           QPACE_EXP: ${{ inputs.qpace_exp }}
@@ -373,6 +362,13 @@ jobs:
           ccache -s
           ls -lh "$COMMON_DIR/out/arch/arm64/boot/Image"
 
+      - name: Save ccache immediately after successful compile (${{ matrix.variant }})
+        if: inputs.ccache_update && steps.compile.outcome == 'success'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-nezha-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-${{ github.run_id }}
+
       - name: Layer 2 Anti-Brick Gate — QEMU ARM64 Boot Smoke Test (${{ matrix.variant }})
         env:
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
@@ -401,6 +397,7 @@ jobs:
           KSU_TAG: ${{ steps.ksu.outputs.ksu_tag || env.KSU_TAG }}
           KSU_VERSION: ${{ steps.ksu.outputs.ksu_version || env.KSU_VERSION }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
+          ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}
           REKERNEL_ENABLE: ${{ inputs.rekernel_enable }}
           LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
           BBG_ENABLE: ${{ inputs.baseband_guard }}
@@ -419,8 +416,10 @@ jobs:
           MICODE_COMMIT=${{ env.MICODE_COMMIT }}
           KMI_LABEL=${{ env.KMI_LABEL }}
           BASE_VER=${PACKAGED_BASE_VER}
+          ADIOS_EFFECTIVE=${{ env.ADIOS_EFFECTIVE }}
           BBRV3_ENABLE=${{ inputs.bbrv3_enable }}
           QPACE_EXP=${{ inputs.qpace_exp }}
+          BBG_ENABLE=${{ inputs.baseband_guard }}
           EOF
 
       - name: Upload ${{ matrix.variant }} build artifacts
@@ -451,7 +450,7 @@ jobs:
           path: release_dist
           merge-multiple: true
 
-      - name: Create unified GitHub Release (HyperOS + AOSP + BBRv3 + Tuner v2.0.0)
+      - name: Create unified GitHub Release (HyperOS + AOSP + BBRv3 + Tuner v2.1.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -472,8 +471,20 @@ jobs:
           VARIANT_SLUG="${{ inputs.build_variant == 'both' && 'dual' || inputs.build_variant }}"
           TAG="nezha-${KMI_LABEL}-${BASE_VER}-${VARIANT_SLUG}-ksu-$(date +'%Y%m%d-%H%M')"
 
+          IS_EXPERIMENTAL="false"
+          if [[ "${{ inputs.qpace_exp }}" == "true" || "${{ inputs.baseband_guard }}" == "true" || "${QPACE_EXP:-false}" == "true" || "${BBG_ENABLE:-false}" == "true" ]]; then
+            IS_EXPERIMENTAL="true"
+          fi
+
+          RELEASE_TITLE="Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | Official KSU ${KSU_TAG} + BBRv3 + Tuner v2.1.0"
+          EXTRA_FLAGS=()
+          if [[ "$IS_EXPERIMENTAL" == "true" ]]; then
+            RELEASE_TITLE="[EXPERIMENTAL] ${RELEASE_TITLE}"
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+
           cat > RELEASE_NOTES.md <<EOF
-          ## Xiaomi 17 Ultra (nezha / SM8850) 雙版本專屬內核（${KMI_LABEL}）+ KMI-Safe BBRv3 + NezhaTuner v2.0.0
+          ## ${RELEASE_TITLE}
 
           - **基礎分支**：\`${{ inputs.kernel_branch }}\`（Linux \`${BASE_VER}\` / **${KMI_LABEL}**）+ 官方 \`MiCode nezha-w-oss\` 七倉元資料同步（\`Xiaomi_Kernel_OpenSource @ ${MICODE_COMMIT}\`）
           - **Root 方案**：官方 **KernelSU** (\`tiann/KernelSU\`) \`${KSU_TAG}\` (version \`${KSU_VERSION}\`) — **明確不含 SUSFS**
@@ -481,13 +492,13 @@ jobs:
             1. **第 1 層**：Image 二進位/大小檢查 + 強制 \`STACKPROTECTOR_STRONG\` / \`KASAN_HW_TAGS\` / \`MODVERSIONS\` / \`ThinLTO\` / \`vmlinux.symvers\` KMI 閘門。
             2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`bbr3\` 註冊與零 Panic/Oops）。
             3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + \`boot\`-only，刷前強制備份當前槽位 \`boot\` 至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`（保留最新 3 份，失敗即中止）。
-            4. **第 4 層**：\`NezhaTuner v2.0.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動建立 \`disable\`）。
+            4. **第 4 層**：\`NezhaTuner v2.1.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動建立 \`disable\`）。
 
           ### 內核亮點與精簡安全配置
           - **KMI-Safe BBRv3 (\`tcp_bbr3\`)**：\`${BBRV3_ENABLE}\`（與 \`bbr\` / \`cubic\` / \`westwood\` 並存，零修改 \`tcp_sock\`/\`rate_sample\` 偏移）。
-          - **安全修補**：完整整合 \`CVE-2026-43499\` + \`CVE-2026-53166\` (\`74e144274af3\`) rtmutex 修補；移除 \`-fno-stack-protector\` 與全域 \`-Wno-error\`。
-          - **HyperOS / AOSP 精簡化**：HyperOS 預設關閉 Re-Kernel（避免干擾原生 Millet 墓碑，NoActive 用戶可手動開關）；嚴格不啟用 \`CONFIG_ZRAM=y\`、透明代理、Droidspaces 與 KPM。
-          - **NezhaTuner v2.0.0（含 KernelSU WebUI 開關面板）**：全面改為 FIFO 事件驅動、依 \`nezha-w-oss\` 原廠 \`xiaomi_touch_type_common.h\` 與 \`syna_xiaomi_driver.c\` 重校 300Hz 觸控採樣／濕手高靈敏度／邊緣防誤觸、支援 \`mi_disp\` HBM/CABC/DC 調光、變焦環全域映射與充電上限控制。
+          - **ADIOS I/O 排程器**：\`${ADIOS_EFFECTIVE:-true}\`（自動偵測樹內支援度，支援純 AOSP 分支平滑降級）。
+          - **KMI-Safe 微精簡**：關閉 \`WQ_WATCHDOG\` 與 \`PID_IN_CONTEXTIDR\` 背景開銷；完整保留 \`SOFTLOCKUP_DETECTOR\`、\`KASAN_HW_TAGS\`、\`KFENCE\`、\`SCHEDSTATS\`、\`FTRACE\` 與 \`ZRAM=m\`。
+          - **NezhaTuner v2.1.0（含 KernelSU WebUI 實機體檢面板）**：FIFO 事件驅動 + 純 Shell 內建讀取去重、ADIOS 3 動態延遲調參、UFS 4.1 息屏 1.5ms 激進休眠 + VM 寫回批次化、息屏充電上限回充修復、以及 WebUI 實機體檢指標（\`io_sched\` / \`wifi_powersave\` / \`core_min_cpus\` / \`pstore_crash\`）。
 
           ### SHA256 校驗
           \`\`\`text
@@ -498,9 +509,10 @@ jobs:
           gh release create "$TAG" \
             -R "${{ github.repository }}" \
             --target "${{ github.sha }}" \
+            "${EXTRA_FLAGS[@]}" \
             AnyKernel3-*.zip \
             NezhaTuner-SM8850-KSU.zip \
             BUILD_INFO-*.txt \
             SHA256SUMS \
-            --title "Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | Official KSU ${KSU_TAG} + BBRv3 + Tuner v2.0.0" \
+            --title "${RELEASE_TITLE}" \
             --notes-file RELEASE_NOTES.md
