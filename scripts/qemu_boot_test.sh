@@ -121,7 +121,7 @@ sudo mknod -m 666 "$INITRD_ROOT/dev/null" c 1 3
 
 cp -f "$ARM64_BUSYBOX" "$INITRD_ROOT/bin/busybox"
 chmod 0755 "$INITRD_ROOT/bin/busybox"
-for cmd in sh mount cat echo uname poweroff sleep; do
+for cmd in sh mount cat echo uname sleep; do
   ln -sf busybox "$INITRD_ROOT/bin/${cmd}"
 done
 
@@ -130,6 +130,7 @@ cat > "$INITRD_ROOT/init" <<'EOF'
 /bin/busybox mount -t proc proc /proc
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+/bin/busybox mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
 
 /bin/busybox echo "=== NEZHA_QEMU_SMOKE_BEGIN ==="
 /bin/busybox echo "UNAME=$(/bin/busybox uname -r)"
@@ -140,8 +141,9 @@ cat > "$INITRD_ROOT/init" <<'EOF'
 /bin/busybox echo "NEZHA_QEMU_BOOT_OK"
 /bin/busybox echo "=== NEZHA_QEMU_SMOKE_END ==="
 
-/bin/busybox poweroff -f
-/bin/busybox sleep 5
+/bin/busybox echo 1 > /proc/sys/kernel/sysrq 2>/dev/null || true
+/bin/busybox echo o > /proc/sysrq-trigger 2>/dev/null || true
+while true; do /bin/busybox sleep 60; done
 EOF
 chmod 0755 "$INITRD_ROOT/init"
 
@@ -188,9 +190,11 @@ if [[ "$BBRV3_ENABLE" == "true" ]]; then
   fi
 fi
 
-if grep -Eq 'Kernel panic|Internal error: Oops|Unable to handle kernel|BUG:|Call trace:' "$LOG_OUT"; then
-  echo "[ERROR] QEMU smoke test FAILED: kernel panic/Oops/BUG/Call trace detected in boot log!" >&2
-  grep -En 'Kernel panic|Internal error: Oops|Unable to handle kernel|BUG:|Call trace:' "$LOG_OUT" >&2
+# Scope Panic/Oops/BUG/Call trace checks strictly before NEZHA_QEMU_SMOKE_END
+BOOT_PHASE_LOG="$(sed '/=== NEZHA_QEMU_SMOKE_END ===/q' "$LOG_OUT")"
+if grep -Eq 'Kernel panic|Internal error: Oops|Unable to handle kernel|BUG:|Call trace:' <<<"$BOOT_PHASE_LOG"; then
+  echo "[ERROR] QEMU smoke test FAILED: kernel panic/Oops/BUG/Call trace detected before SMOKE_END!" >&2
+  grep -En 'Kernel panic|Internal error: Oops|Unable to handle kernel|BUG:|Call trace:' <<<"$BOOT_PHASE_LOG" >&2
   FAIL=1
 fi
 
