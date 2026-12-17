@@ -262,8 +262,8 @@ jobs:
             "${{ inputs.ksu_ref }}"
 
       - name: Apply strict patches (${{ matrix.variant }})
-        if: ${{ !inputs.pure_net_baseline }}
         env:
+          XIAOMI_REQUIRED_ONLY: ${{ inputs.pure_net_baseline }}
           KERNEL_VARIANT: ${{ matrix.variant }}
           LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}

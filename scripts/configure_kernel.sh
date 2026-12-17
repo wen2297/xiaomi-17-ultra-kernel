@@ -93,6 +93,7 @@ if [[ "$PURE_NET_BASELINE" == "true" ]]; then
     --disable LTO_NONE \
     --disable LTO_CLANG_FULL \
     --enable LTO_CLANG_THIN \
+    --enable RFKILL \
     --enable STACKPROTECTOR_STRONG \
     --enable MODVERSIONS \
     --enable KASAN_HW_TAGS \

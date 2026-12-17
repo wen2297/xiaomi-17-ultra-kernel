@@ -15,7 +15,9 @@ BBRV3_ENABLE="${BBRV3_ENABLE:-true}"
 QPACE_EXP="${QPACE_EXP:-false}"
 BBG_ENABLE="${BBG_ENABLE:-${BASEBAND_GUARD:-false}}"
 
-echo "[+] Patch flags: variant=${KERNEL_VARIANT} LZ4_ZSTD=${LZ4_ZSTD_ENABLE} BBRV3=${BBRV3_ENABLE} QPACE_EXP=${QPACE_EXP} BBG=${BBG_ENABLE}"
+XIAOMI_REQUIRED_ONLY="${XIAOMI_REQUIRED_ONLY:-false}"
+
+echo "[+] Patch flags: required_only=${XIAOMI_REQUIRED_ONLY} variant=${KERNEL_VARIANT} LZ4_ZSTD=${LZ4_ZSTD_ENABLE} BBRV3=${BBRV3_ENABLE} QPACE_EXP=${QPACE_EXP} BBG=${BBG_ENABLE}"
 
 apply_strict_patch() {
   local label="$1"
@@ -73,6 +75,12 @@ if [[ ! -f include/trace/hooks/dmv_debug.h ]]; then
   done
 else
   echo "[+] DMV debug vendor hooks already present upstream, skipping."
+fi
+
+if [[ "$XIAOMI_REQUIRED_ONLY" == "true" ]]; then
+  echo "[+] XIAOMI_REQUIRED_ONLY=true: only mandatory Xiaomi SM8850 boot patches applied; skipping optional patches."
+  popd >/dev/null
+  exit 0
 fi
 
 # 3. LZ4 1.10.0 (with ARMv8 lz4armv8.S) + ZSTD 1.5.7 performance upgrade patches
