@@ -88,8 +88,19 @@ kcfg --disable LOCALVERSION_AUTO --disable HEADERS_INSTALL
 if [[ "$PURE_NET_BASELINE" == "true" ]]; then
   echo "[+] Configuring PURE NET BASELINE (KMI=${KMI_LABEL}, variant=${KERNEL_VARIANT}, KSU=${KSU_ENABLE}, LOCALVERSION=-${CLEAN_SUFFIX})..."
 
-  # Enable ONLY 100% native KMI-safe networking & MGLRU options for NezhaTuner
+  # Enable ThinLTO (100% KMI-safe & avoids Full LTO OOM on CI) and lock mandatory GKI baseline options
   kcfg \
+    --disable LTO_NONE \
+    --disable LTO_CLANG_FULL \
+    --enable LTO_CLANG_THIN \
+    --enable STACKPROTECTOR_STRONG \
+    --enable MODVERSIONS \
+    --enable KASAN_HW_TAGS \
+    --enable KPROBES \
+    --enable HZ_250 \
+    --enable PREEMPT \
+    --enable LIST_HARDENED \
+    --enable SERIAL_AMBA_PL011_CONSOLE \
     --enable TCP_CONG_ADVANCED \
     --enable TCP_CONG_CUBIC \
     --enable TCP_CONG_BBR \
