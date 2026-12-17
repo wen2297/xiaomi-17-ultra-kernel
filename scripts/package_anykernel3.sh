@@ -17,11 +17,13 @@ KERNEL_VARIANT="${KERNEL_VARIANT:-hyperos}"
 KERNEL_BRANCH="${KERNEL_BRANCH:-android16-6.12-2026-03}"
 SOURCE_MODE="${SOURCE_MODE:-aosp_official}"
 KMI_LABEL="${KMI_LABEL:-KMI6-HyperOS4}"
-ADIOS_ENABLE="${ADIOS_ENABLE:-true}"
-ADIOS_EFFECTIVE="${ADIOS_EFFECTIVE:-$ADIOS_ENABLE}"
+KSU_ENABLE="${KSU_ENABLE:-false}"
+PURE_NET_BASELINE="${PURE_NET_BASELINE:-true}"
+ADIOS_ENABLE="${ADIOS_ENABLE:-false}"
+ADIOS_EFFECTIVE="${ADIOS_EFFECTIVE:-false}"
 REKERNEL_ENABLE="${REKERNEL_ENABLE:-false}"
-LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-true}"
-BBRV3_ENABLE="${BBRV3_ENABLE:-true}"
+LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-false}"
+BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
 BBR_DEFAULT="${BBR_DEFAULT:-false}"
 QPACE_EXP="${QPACE_EXP:-false}"
 BBG_ENABLE="${BBG_ENABLE:-false}"
@@ -35,6 +37,24 @@ else
   VARIANT_TITLE="Official HyperOS (${KMI_LABEL})"
 fi
 
+if [[ "$KSU_ENABLE" == "true" ]]; then
+  ROOT_LABEL="Official KernelSU (tiann/KernelSU) ${KSU_TAG:-unknown} (version ${KSU_VERSION:-unknown}, NO SUSFS)"
+  ROOT_SHORT="KSU-${KSU_TAG:-unknown}"
+  ROOT_BANNER="Official KernelSU (No SUSFS)"
+else
+  ROOT_LABEL="No-KSU (Pure Boot — preserves init_boot LKM / Magisk / APatch Root)"
+  ROOT_SHORT="NoKSU"
+  ROOT_BANNER="No-KSU (Pure Boot)"
+fi
+
+if [[ "$PURE_NET_BASELINE" == "true" ]]; then
+  PROFILE_TAG="-PureNet"
+  PROFILE_DESC="Pure Net Baseline (Zero Source Patches, Native BBR/Westwood/FQ/FQ_CoDel/CAKE + MGLRU)"
+else
+  PROFILE_TAG=""
+  PROFILE_DESC="Custom Patch Build"
+fi
+
 verify_dot_config() {
   local dot_config="$1"
   if [[ ! -f "$dot_config" ]]; then
@@ -42,9 +62,9 @@ verify_dot_config() {
     exit 1
   fi
 
-  echo "[+] Verifying .config red lines & feature flags (${VARIANT_TITLE})..."
+  echo "[+] Verifying .config red lines & feature flags (${VARIANT_TITLE} | ${ROOT_BANNER} | PureNet=${PURE_NET_BASELINE})..."
 
-  # Mandatory common security, KMI & feature assertions
+  # Mandatory common GKI security, KMI & native network/MGLRU assertions
   for cfg in \
     CONFIG_STACKPROTECTOR_STRONG=y \
     CONFIG_MODVERSIONS=y \
@@ -55,51 +75,62 @@ verify_dot_config() {
     CONFIG_PREEMPT=y \
     CONFIG_LIST_HARDENED=y \
     CONFIG_SERIAL_AMBA_PL011_CONSOLE=y \
-    CONFIG_KSU=y \
-    CONFIG_RFKILL=y \
+    CONFIG_TCP_CONG_CUBIC=y \
+    CONFIG_TCP_CONG_BBR=y \
+    CONFIG_TCP_CONG_WESTWOOD=y \
     CONFIG_NET_SCH_FQ=y \
     CONFIG_NET_SCH_FQ_CODEL=y \
     CONFIG_NET_SCH_CAKE=y \
-    CONFIG_LRU_GEN_ENABLED=y \
-    CONFIG_PM_WAKELOCKS_GC=y \
-    CONFIG_NTFS3_FS=y; do
+    CONFIG_LRU_GEN_ENABLED=y; do
     grep -Fxq "$cfg" "$dot_config" || { echo "[ERROR] Mandatory option $cfg missing in .config!" >&2; exit 1; }
   done
 
-  # Conditional feature assertions
-  if [[ "$ADIOS_EFFECTIVE" == "true" ]]; then
-    grep -Fxq 'CONFIG_MQ_IOSCHED_ADIOS=y' "$dot_config" || { echo "[ERROR] CONFIG_MQ_IOSCHED_ADIOS=y missing!" >&2; exit 1; }
-  fi
-  if [[ "$BBRV3_ENABLE" == "true" ]]; then
-    grep -Fxq 'CONFIG_TCP_CONG_BBR3=y' "$dot_config" || { echo "[ERROR] CONFIG_TCP_CONG_BBR3=y missing!" >&2; exit 1; }
-  fi
-  if [[ "$QPACE_EXP" == "true" ]]; then
-    grep -Fxq 'CONFIG_QCOM_QPACE_EXP=y' "$dot_config" || { echo "[ERROR] CONFIG_QCOM_QPACE_EXP=y missing!" >&2; exit 1; }
-  fi
-
-  # Variant-specific assertions
-  if [[ "$KERNEL_VARIANT" == "aosp" ]]; then
-    for acfg in CONFIG_CGROUP_FREEZER=y CONFIG_NTSYNC=y CONFIG_POSIX_MQUEUE=y CONFIG_DEVTMPFS=y; do
-      grep -Fxq "$acfg" "$dot_config" || { echo "[ERROR] AOSP option $acfg missing in .config!" >&2; exit 1; }
-    done
-    # Accept =y or =m for BT_HCIVHCI because GKI defines CONFIG_BT=m
-    grep -Eq '^CONFIG_BT_HCIVHCI=[ym]$' "$dot_config" || { echo "[ERROR] AOSP option CONFIG_BT_HCIVHCI=[ym] missing in .config!" >&2; exit 1; }
-    if grep -Fxq 'CONFIG_REKERNEL=y' "$dot_config"; then
-      echo "[ERROR] CONFIG_REKERNEL=y must be disabled on AOSP variant!" >&2
+  # KernelSU assertion (strictly match KSU_ENABLE)
+  if [[ "$KSU_ENABLE" == "true" ]]; then
+    grep -Fxq 'CONFIG_KSU=y' "$dot_config" || { echo "[ERROR] CONFIG_KSU=y missing when KSU_ENABLE=true!" >&2; exit 1; }
+  else
+    if grep -Fxq 'CONFIG_KSU=y' "$dot_config"; then
+      echo "[ERROR] CONFIG_KSU=y unexpectedly enabled when KSU_ENABLE=false!" >&2
       exit 1
     fi
-  else
-    if [[ "$REKERNEL_ENABLE" == "true" ]]; then
-      grep -Fxq 'CONFIG_REKERNEL=y' "$dot_config" || { echo "[ERROR] CONFIG_REKERNEL=y missing when REKERNEL_ENABLE=true!" >&2; exit 1; }
-    else
+  fi
+
+  # Non-pure-baseline feature assertions
+  if [[ "$PURE_NET_BASELINE" != "true" ]]; then
+    for extra_cfg in CONFIG_RFKILL=y CONFIG_PM_WAKELOCKS_GC=y CONFIG_NTFS3_FS=y; do
+      grep -Fxq "$extra_cfg" "$dot_config" || { echo "[ERROR] Custom option $extra_cfg missing in .config!" >&2; exit 1; }
+    done
+    if [[ "$ADIOS_EFFECTIVE" == "true" ]]; then
+      grep -Fxq 'CONFIG_MQ_IOSCHED_ADIOS=y' "$dot_config" || { echo "[ERROR] CONFIG_MQ_IOSCHED_ADIOS=y missing!" >&2; exit 1; }
+    fi
+    if [[ "$BBRV3_ENABLE" == "true" ]]; then
+      grep -Fxq 'CONFIG_TCP_CONG_BBR3=y' "$dot_config" || { echo "[ERROR] CONFIG_TCP_CONG_BBR3=y missing!" >&2; exit 1; }
+    fi
+    if [[ "$QPACE_EXP" == "true" ]]; then
+      grep -Fxq 'CONFIG_QCOM_QPACE_EXP=y' "$dot_config" || { echo "[ERROR] CONFIG_QCOM_QPACE_EXP=y missing!" >&2; exit 1; }
+    fi
+    if [[ "$KERNEL_VARIANT" == "aosp" ]]; then
+      for acfg in CONFIG_CGROUP_FREEZER=y CONFIG_NTSYNC=y CONFIG_POSIX_MQUEUE=y CONFIG_DEVTMPFS=y; do
+        grep -Fxq "$acfg" "$dot_config" || { echo "[ERROR] AOSP option $acfg missing in .config!" >&2; exit 1; }
+      done
+      grep -Eq '^CONFIG_BT_HCIVHCI=[ym]$' "$dot_config" || { echo "[ERROR] AOSP option CONFIG_BT_HCIVHCI=[ym] missing in .config!" >&2; exit 1; }
       if grep -Fxq 'CONFIG_REKERNEL=y' "$dot_config"; then
-        echo "[ERROR] CONFIG_REKERNEL=y unexpectedly enabled when REKERNEL_ENABLE=false!" >&2
+        echo "[ERROR] CONFIG_REKERNEL=y must be disabled on AOSP variant!" >&2
         exit 1
+      fi
+    else
+      if [[ "$REKERNEL_ENABLE" == "true" ]]; then
+        grep -Fxq 'CONFIG_REKERNEL=y' "$dot_config" || { echo "[ERROR] CONFIG_REKERNEL=y missing when REKERNEL_ENABLE=true!" >&2; exit 1; }
+      else
+        if grep -Fxq 'CONFIG_REKERNEL=y' "$dot_config"; then
+          echo "[ERROR] CONFIG_REKERNEL=y unexpectedly enabled when REKERNEL_ENABLE=false!" >&2
+          exit 1
+        fi
       fi
     fi
   fi
 
-  # Strictly forbidden options (SUSFS, built-in ZRAM conflict, transparent proxy, Droidspaces, unused TCP)
+  # Strictly forbidden options in ALL modes (SUSFS, built-in ZRAM conflict, transparent proxy, Droidspaces, unused TCP)
   for forbidden in \
     CONFIG_KSU_SUSFS=y \
     CONFIG_ZRAM=y \
@@ -113,7 +144,7 @@ verify_dot_config() {
     fi
   done
 
-  echo "[+] .config verification PASSED for ${VARIANT_TITLE}."
+  echo "[+] .config verification PASSED for ${VARIANT_TITLE} (${ROOT_BANNER})."
 }
 
 # Pre-Flight standalone config check mode
@@ -142,7 +173,7 @@ if [[ ! -f "$IMAGE" ]]; then
   exit 1
 fi
 
-echo "[+] [Layer 1 Gate] Verifying Image binary, size, .config, and KMI (${VARIANT_TITLE})..."
+echo "[+] [Layer 1 Gate] Verifying Image binary, size, .config, and KMI (${VARIANT_TITLE} | ${ROOT_BANNER})..."
 
 # 1. Verify Image binary type & sane size bounds (15 MB - 80 MB)
 IMG_FILE_INFO="$(file "$IMAGE")"
@@ -202,7 +233,7 @@ else
   exit 1
 fi
 
-echo "[+] [Layer 1 Gate] PASSED for ${VARIANT_TITLE} (Official KernelSU, NO SUSFS)."
+echo "[+] [Layer 1 Gate] PASSED for ${VARIANT_TITLE} (${ROOT_BANNER})."
 
 # Fetch pinned AnyKernel3
 AK3_DIR="$WORKDIR/AnyKernel3"
@@ -243,40 +274,41 @@ for ak_tool in busybox magiskboot magiskpolicy; do
   fi
 done
 
-# Install Image, variant-stamped anykernel.sh, companion tuner module, and build metadata
+# Install pure boot-only Image & stamped anykernel.sh (NEVER bundles/auto-installs module inside AK3)
 cp -f "$IMAGE" "$AK3_DIR/Image"
-sed "s|__VARIANT_TITLE__|${VARIANT_TITLE}|g" "$REPO_ROOT/anykernel3/anykernel.sh" > "$AK3_DIR/anykernel.sh"
-if [[ -f "$DIST_DIR/NezhaTuner-SM8850-KSU.zip" ]]; then
-  cp -f "$DIST_DIR/NezhaTuner-SM8850-KSU.zip" "$AK3_DIR/nezha_tuner.zip"
-fi
+sed \
+  -e "s|__VARIANT_TITLE__|${VARIANT_TITLE}|g" \
+  -e "s|__ROOT_BANNER__|${ROOT_BANNER}|g" \
+  "$REPO_ROOT/anykernel3/anykernel.sh" > "$AK3_DIR/anykernel.sh"
 
 BUILD_TIME="$(TZ='Asia/Taipei' date +'%Y-%m-%d %H:%M:%S %Z')"
-KSU_TAG_STR="${KSU_TAG:-unknown}"
-KSU_VER_STR="${KSU_VERSION:-unknown}"
 
 cat > "$AK3_DIR/BUILD_INFO.txt" <<EOF
 Device: Xiaomi 17 Ultra (nezha) / SM8850
 Edition: ${VARIANT_TITLE} (${VARIANT_TAG} / ${KMI_LABEL})
+Build Profile: ${PROFILE_DESC}
 Source Mode: ${SOURCE_MODE}
 Base Branch: ${KERNEL_BRANCH}
 Kernel Release: ${KERNEL_RELEASE}
 Kernel Banner: ${KERNEL_BANNER}
 MiCode Reference: MiCode nezha-w-oss (Xiaomi_Kernel_OpenSource @ ${MICODE_COMMIT:-unknown})
-Root Solution: Official KernelSU (tiann/KernelSU) ${KSU_TAG_STR} (version ${KSU_VER_STR}, NO SUSFS)
+Root Mode: ${ROOT_LABEL}
 Security & Anti-Brick Gates:
   - StackProtector Strong + KASAN HW Tags + ThinLTO + Modversions: verified
   - QEMU ARM64 Boot Smoke Test: verified
-  - AnyKernel3 Pre-Flash Auto-Backup (boot-only, nezha device-locked): enabled
+  - AnyKernel3 Strictly Boot-Only (nezha locked, pre-flash boot backup, never touches init_boot or modules): enabled
 Effective Feature Flags:
-  - Re-Kernel: ${REKERNEL_ENABLE} (HyperOS default off; AOSP always off)
-  - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (bbr_default=${BBR_DEFAULT})
-  - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
-  - LZ4 1.10.0 + ZSTD 1.5.7 Patches: ${LZ4_ZSTD_ENABLE}
-  - AutoFDO Profile: ${AUTOFDO_ENABLE}
-  - Baseband-guard (pinned ${BBG_COMMIT}): ${BBG_ENABLE}
-  - QPaCE Experimental (qpace-canoe): ${QPACE_EXP}
-  - NTFS3 Filesystem: enabled
-  - Companion Module: NezhaTuner v2.1.0 (FIFO Event-Driven + WebUI + nezha-w-oss calibrated)
+  - Pure Net Baseline (Zero Source Patches): ${PURE_NET_BASELINE}
+  - Built-in GKI KernelSU: ${KSU_ENABLE}
+  - Native TCP Suite: cubic (default), bbr, westwood + fq_codel (default), fq, cake + MGLRU
+  - KMI-Safe BBRv3 (tcp_bbr3): $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "false (pure baseline)" || echo "${BBRV3_ENABLE} (bbr_default=${BBR_DEFAULT})" )
+  - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE}
+  - LZ4 / ZSTD Patches: $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "false (pure baseline)" || echo "${LZ4_ZSTD_ENABLE}" )
+  - Re-Kernel: $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "false (pure baseline)" || echo "${REKERNEL_ENABLE}" )
+  - AutoFDO Profile: $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "false (pure baseline)" || echo "${AUTOFDO_ENABLE}" )
+  - Baseband-guard: $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "false (pure baseline)" || echo "${BBG_ENABLE}" )
+  - QPaCE Experimental: $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "false (pure baseline)" || echo "${QPACE_EXP}" )
+  - Companion Module (install separately in KernelSU/APatch/Magisk Manager): NezhaTuner-SM8850-KSU.zip v2.1.0
 Build Time: ${BUILD_TIME}
 EOF
 
@@ -285,7 +317,7 @@ if [[ -f "$WORKDIR/micode-nezha-w-oss-manifest.txt" ]]; then
 fi
 
 mkdir -p "$DIST_DIR"
-ZIP_NAME="AnyKernel3-Xiaomi17Ultra-nezha-${VARIANT_TAG}-${KMI_LABEL}-${KERNEL_RELEASE}-KSU-${KSU_TAG_STR}.zip"
+ZIP_NAME="AnyKernel3-Xiaomi17Ultra-nezha-${VARIANT_TAG}-${KMI_LABEL}-${KERNEL_RELEASE}-${ROOT_SHORT}${PROFILE_TAG}.zip"
 ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 
 pushd "$AK3_DIR" >/dev/null
@@ -309,7 +341,7 @@ pushd "$DIST_DIR" >/dev/null
 sha256sum "$ZIP_NAME" "BUILD_INFO-${KERNEL_VARIANT}.txt" > "SHA256SUMS-${KERNEL_VARIANT}"
 popd >/dev/null
 
-echo "[+] Packaged ${VARIANT_TITLE} AnyKernel3 zip: $ZIP_PATH"
+echo "[+] Packaged ${VARIANT_TITLE} (${ROOT_BANNER}) AnyKernel3 zip: $ZIP_PATH"
 ls -lh "$DIST_DIR"
 cat "$DIST_DIR/SHA256SUMS-${KERNEL_VARIANT}"
 

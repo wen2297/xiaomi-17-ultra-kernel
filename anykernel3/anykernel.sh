@@ -1,12 +1,13 @@
 ### AnyKernel3 Ramdisk Mod Script
 ## Xiaomi 17 Ultra (nezha) / SM8850
-## android16-6.12 GKI + MiCode nezha-w-oss + Official KernelSU (NO SUSFS)
-## Layer 3 Anti-Brick: Device-locked to nezha, boot-only, mandatory pre-flash boot backup
+## android16-6.12 GKI + MiCode nezha-w-oss
+## Layer 3 Anti-Brick: Strictly boot-only, nezha device-locked, mandatory pre-flash boot backup
+## NEVER touches init_boot, vendor_boot, dtbo, vbmeta, super, or installs modules during flash.
 
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=Xiaomi 17 Ultra (nezha) | SM8850 | __VARIANT_TITLE__ | Official KernelSU (No SUSFS)
+kernel.string=Xiaomi 17 Ultra (nezha) | SM8850 | __VARIANT_TITLE__ | __ROOT_BANNER__
 do.devicecheck=1
 do.modules=0
 do.systemless=0
@@ -36,8 +37,8 @@ NO_MAGISK_CHECK=1;
 ui_print "==============================================";
 ui_print " Xiaomi 17 Ultra (nezha / SM8850)";
 ui_print " Edition: __VARIANT_TITLE__";
-ui_print " android16-6.12 + MiCode nezha-w-oss";
-ui_print " Official KernelSU (No SUSFS) + BBRv3 + Tuner v2.0";
+ui_print " Mode: __ROOT_BANNER__";
+ui_print " Strictly boot-only (preserves init_boot Root)";
 ui_print "==============================================";
 
 sync;
@@ -84,8 +85,8 @@ if [ -d "/sdcard/Download" ]; then
     fi
 fi
 
-# Boot-only install: replaces kernel Image in active boot partition only.
-# Does NOT touch vendor_boot, dtbo, init_boot, vbmeta, or super.
+# Strictly boot-only install: replaces kernel Image in active boot partition only.
+# Does NOT touch init_boot, vendor_boot, dtbo, vbmeta, super, or any Root modules.
 split_boot;
 if [ -f "split_img/ramdisk.cpio" ]; then
     unpack_ramdisk;
@@ -95,8 +96,4 @@ else
 fi
 ## end boot install
 
-# Optional: auto-install bundled Nezha SM8850 Adaptive Tuner v2.1.0 KSU module if ksud exists
-if [ -f "$AKHOME/nezha_tuner.zip" ] && [ -x "/data/adb/ksud" ]; then
-    ui_print "Installing Nezha SM8850 Adaptive Tuner v2.1.0 (FIFO Event-Driven + WebUI)...";
-    /data/adb/ksud module install "$AKHOME/nezha_tuner.zip" || ui_print "Note: You can also install NezhaTuner-SM8850-KSU.zip manually in KernelSU Manager.";
-fi
+ui_print "Flash complete! Please install NezhaTuner-SM8850-KSU.zip separately in KernelSU/APatch/Magisk Manager.";

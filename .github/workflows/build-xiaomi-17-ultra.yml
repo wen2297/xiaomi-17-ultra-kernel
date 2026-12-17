@@ -4,14 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       build_variant:
-        description: '建置版本（both = 同時平行編譯「官方 HyperOS 版」與「類原生 AOSP 版」）'
+        description: '建置版本（hyperos = 官方 HyperOS 4；aosp = 類原生；both = 同時平行編譯）'
         required: true
         type: choice
-        default: 'both'
+        default: 'hyperos'
         options:
-          - 'both'
           - 'hyperos'
           - 'aosp'
+          - 'both'
       source_mode:
         description: 'GKI 原始碼來源（aosp_official = 純淨 Google 官方 AOSP GKI，排除第三方預打補丁；cctv18_mirror = 鏡像樹，含 ADIOS）'
         required: true
@@ -29,8 +29,18 @@ on:
           - 'android16-6.12-2026-03'
           - 'android16-6.12-2026-12'
           - 'android16-6.12-2025-06'
+      ksu_enable:
+        description: '內建官方 KernelSU (GKI 模式)；使用 Horizon Kernel Flasher 或 init_boot 已有 LKM/Magisk Root 時請維持關閉'
+        required: true
+        type: boolean
+        default: false
+      pure_net_baseline:
+        description: '【純淨主力】純官方 AOSP GKI 零源碼補丁（不打 LZ4/ZSTD/ADIOS/QPaCE/Re-Kernel/BBG/BBRv3 補丁、不覆寫 KCFLAGS），僅啟用原生網路演算法（BBR/Westwood/FQ/FQ_CoDel/CAKE）與 MGLRU 以完整支援 NezhaTuner 中華電信／Wi-Fi／遊戲調校'
+        required: true
+        type: boolean
+        default: true
       ksu_ref:
-        description: '官方 KernelSU (tiann/KernelSU) 標籤或分支（例如 v3.3.1 或其他穩定 tag，不含 SUSFS）'
+        description: '官方 KernelSU (tiann/KernelSU) 標籤或分支（僅在 ksu_enable=true 時生效，例如 v3.3.1，不含 SUSFS）'
         required: true
         type: string
         default: 'v3.3.1'
@@ -40,52 +50,52 @@ on:
         type: string
         default: 'android16-6-nezha-hyperos4'
       bbrv3_enable:
-        description: '啟用 KMI-safe BBRv3 (tcp_bbr3，與原生 bbr/cubic 並存，不破 KMI)'
+        description: '啟用 KMI-safe BBRv3（僅在 pure_net_baseline=false 時生效）'
         required: true
         type: boolean
-        default: true
+        default: false
       bbr_default:
-        description: '將預設 TCP 擁塞控制設為 bbr3（關閉則預設 cubic，遊戲模式自動切 bbr3+fq）'
+        description: '將預設 TCP 擁塞控制設為 bbr3/bbr（僅在 pure_net_baseline=false 時生效；關閉則預設 cubic）'
         required: true
         type: boolean
         default: false
       adios_enable:
-        description: '啟用 ADIOS I/O 排程器（降低 UFS 4.1 讀寫延遲）'
+        description: '啟用 ADIOS I/O 排程器（僅在 pure_net_baseline=false 且鏡像樹含 ADIOS 時生效）'
         required: true
         type: boolean
-        default: true
+        default: false
       lz4_zstd_enable:
-        description: '啟用 LZ4 1.10.0 (ARMv8 ASM) + ZSTD 1.5.7 補丁'
+        description: '啟用 LZ4 1.10.0 + ZSTD 1.5.7 補丁（僅在 pure_net_baseline=false 時生效）'
         required: true
         type: boolean
-        default: true
+        default: false
       autofdo_enable:
-        description: '啟用樹內 GKI AutoFDO（預設 false；開啟會顯著拉長冷編譯時間，關閉仍保留 ThinLTO）'
+        description: '啟用樹內 GKI AutoFDO（僅在 pure_net_baseline=false 時生效，開啟會顯著拉長冷編譯時間）'
         required: true
         type: boolean
         default: false
       rekernel_enable:
-        description: '僅於 HyperOS 版手動開啟 Re-Kernel（預設 false 避免干擾小米原生 Millet 墓碑；NoActive 用戶可開啟）'
+        description: '僅於 HyperOS 版且 pure_net_baseline=false 時手動開啟 Re-Kernel（預設 false）'
         required: true
         type: boolean
         default: false
       baseband_guard:
-        description: '啟用固定 Commit SHA 之 Baseband-guard（預設 false）'
+        description: '啟用固定 Commit SHA 之 Baseband-guard（僅在 pure_net_baseline=false 時生效，預設 false）'
         required: true
         type: boolean
         default: false
       qpace_exp:
-        description: '【實驗性】啟用 SM8850 qpace-canoe 硬體頁面壓縮平台綁定（預設 false）'
+        description: '【實驗性】啟用 SM8850 qpace-canoe（僅在 pure_net_baseline=false 時生效，預設 false）'
         required: true
         type: boolean
         default: false
       ccache_update:
-        description: '編譯後更新 ccache 快取（已啟用 save-always 保護冷編成果）'
+        description: '編譯成功後自動保存 ccache 快取（於 QEMU 測試前保存）'
         required: true
         type: boolean
         default: true
       publish_release:
-        description: '通過全部四層防死機驗證後自動發佈至 GitHub Releases'
+        description: '通過全部防死機驗證後自動發佈至 GitHub Releases'
         required: true
         type: boolean
         default: true
@@ -152,18 +162,18 @@ jobs:
 
       - name: Configure ccache
         run: |
-          echo "CCACHE_DIR=$HOME/.ccache-nezha-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$HOME/.ccache-nezha-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}" >> "$GITHUB_ENV"
           echo "CCACHE_MAXSIZE=2.2G" >> "$GITHUB_ENV"
 
       - name: Restore ccache
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-${{ github.run_id }}
+          key: ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-afdo-${{ inputs.autofdo_enable }}-${{ matrix.variant }}-${{ github.run_id }}
           restore-keys: |
-            ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-
-            ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-
-            ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-
+            ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-afdo-${{ inputs.autofdo_enable }}-${{ matrix.variant }}-
+            ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-afdo-${{ inputs.autofdo_enable }}-
+            ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-
 
       - name: Download android16-6.12 GKI source (${{ inputs.source_mode }}) & Clang 19 / Rust / build-tools
         run: |
@@ -236,14 +246,23 @@ jobs:
             "$GITHUB_WORKSPACE/kernel_workspace" \
             "$GITHUB_WORKSPACE/kernel_workspace/micode-nezha-w-oss-manifest.txt"
 
+      - name: Set No-KSU metadata (when ksu_enable=false)
+        if: ${{ !inputs.ksu_enable }}
+        run: |
+          echo "KSU_TAG=none" >> "$GITHUB_ENV"
+          echo "KSU_VERSION=0" >> "$GITHUB_ENV"
+          echo "[+] Built-in GKI KernelSU disabled (No-KSU Pure Boot mode)."
+
       - name: Integrate Official KernelSU (tiann/KernelSU, NO SUSFS)
         id: ksu
+        if: ${{ inputs.ksu_enable }}
         run: |
           scripts/setup_ksu.sh \
             "$GITHUB_WORKSPACE/kernel_workspace" \
             "${{ inputs.ksu_ref }}"
 
       - name: Apply strict patches (${{ matrix.variant }})
+        if: ${{ !inputs.pure_net_baseline }}
         env:
           KERNEL_VARIANT: ${{ matrix.variant }}
           LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
@@ -258,6 +277,8 @@ jobs:
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
           KERNEL_VARIANT: ${{ matrix.variant }}
           KERNEL_SUFFIX: ${{ inputs.kernel_suffix }}
+          KSU_ENABLE: ${{ inputs.ksu_enable }}
+          PURE_NET_BASELINE: ${{ inputs.pure_net_baseline }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
           REKERNEL_ENABLE: ${{ inputs.rekernel_enable }}
           BBG_ENABLE: ${{ inputs.baseband_guard }}
@@ -274,6 +295,8 @@ jobs:
           KERNEL_VARIANT: ${{ matrix.variant }}
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
           KMI_LABEL: ${{ env.KMI_LABEL }}
+          KSU_ENABLE: ${{ inputs.ksu_enable }}
+          PURE_NET_BASELINE: ${{ inputs.pure_net_baseline }}
           KSU_TAG: ${{ steps.ksu.outputs.ksu_tag || env.KSU_TAG }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
           ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}
@@ -306,20 +329,8 @@ jobs:
           EOF
           chmod +x "$WORKDIR/clang-ccache"
 
-          # Detect Oryon-1 microarchitecture support cleanly (fallback to -mtune=oryon-1)
-          ORYON_FLAGS=""
-          if printf 'int main(void){return 0;}\n' | "$REAL_CLANG" --target=aarch64-linux-gnu -mcpu=oryon-1 -mno-outline -c -x c - -o /dev/null 2>/dev/null; then
-            ORYON_FLAGS="-mcpu=oryon-1 -mno-outline"
-          elif printf 'int main(void){return 0;}\n' | "$REAL_CLANG" --target=aarch64-linux-gnu -mtune=oryon-1 -c -x c - -o /dev/null 2>/dev/null; then
-            ORYON_FLAGS="-mtune=oryon-1"
-          fi
-          echo "[+] Oryon microarchitecture flags: ${ORYON_FLAGS:-default}"
-
           cd "$COMMON_DIR"
 
-          COMMON_REAL_PATH="$(pwd -P)"
-          ROOT_REAL_PATH="$(dirname "$COMMON_REAL_PATH")"
-          export KCFLAGS="-fdebug-prefix-map=${ROOT_REAL_PATH}=. -fmacro-prefix-map=${ROOT_REAL_PATH}=. -ffile-prefix-map=${ROOT_REAL_PATH}=. -no-canonical-prefixes -O2 -pipe ${ORYON_FLAGS} -D__ANDROID_COMMON_KERNEL__"
           export KBUILD_BUILD_USER="nezha"
           export KBUILD_BUILD_HOST="xiaomi-17-ultra"
           export KBUILD_BUILD_TIMESTAMP="Sun May 25 13:00:00 UTC 2025"
@@ -346,9 +357,25 @@ jobs:
             O=out
           )
 
-          if [[ "$AUTOFDO_ENABLE" == "true" && -f "$COMMON_DIR/gki/aarch64/afdo/kernel.afdo" ]]; then
-            echo "[+] Passing official GKI AutoFDO profile to ThinLTO build..."
-            MAKE_BASE_ARGS+=(CLANG_AUTOFDO_PROFILE="$COMMON_DIR/gki/aarch64/afdo/kernel.afdo")
+          if [[ "$PURE_NET_BASELINE" == "true" ]]; then
+            echo "[+] PURE_NET_BASELINE=true: using stock official GKI flags (no custom KCFLAGS, no Oryon override, no AutoFDO)."
+            unset KCFLAGS || true
+          else
+            ORYON_FLAGS=""
+            if printf 'int main(void){return 0;}\n' | "$REAL_CLANG" --target=aarch64-linux-gnu -mcpu=oryon-1 -mno-outline -c -x c - -o /dev/null 2>/dev/null; then
+              ORYON_FLAGS="-mcpu=oryon-1 -mno-outline"
+            elif printf 'int main(void){return 0;}\n' | "$REAL_CLANG" --target=aarch64-linux-gnu -mtune=oryon-1 -c -x c - -o /dev/null 2>/dev/null; then
+              ORYON_FLAGS="-mtune=oryon-1"
+            fi
+            echo "[+] Oryon microarchitecture flags: ${ORYON_FLAGS:-default}"
+            COMMON_REAL_PATH="$(pwd -P)"
+            ROOT_REAL_PATH="$(dirname "$COMMON_REAL_PATH")"
+            export KCFLAGS="-fdebug-prefix-map=${ROOT_REAL_PATH}=. -fmacro-prefix-map=${ROOT_REAL_PATH}=. -ffile-prefix-map=${ROOT_REAL_PATH}=. -no-canonical-prefixes -O2 -pipe ${ORYON_FLAGS} -D__ANDROID_COMMON_KERNEL__"
+
+            if [[ "$AUTOFDO_ENABLE" == "true" && -f "$COMMON_DIR/gki/aarch64/afdo/kernel.afdo" ]]; then
+              echo "[+] Passing official GKI AutoFDO profile to ThinLTO build..."
+              MAKE_BASE_ARGS+=(CLANG_AUTOFDO_PROFILE="$COMMON_DIR/gki/aarch64/afdo/kernel.afdo")
+            fi
           fi
 
           # 1. Generate resolved .config first (~5s)
@@ -382,11 +409,12 @@ jobs:
         uses: actions/cache/save@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-${{ github.run_id }}
+          key: ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-afdo-${{ inputs.autofdo_enable }}-${{ matrix.variant }}-${{ github.run_id }}
 
       - name: Layer 2 Anti-Brick Gate — QEMU ARM64 Boot Smoke Test (${{ matrix.variant }})
         env:
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
+          PURE_NET_BASELINE: ${{ inputs.pure_net_baseline }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/dist"
           scripts/qemu_boot_test.sh \
@@ -410,6 +438,8 @@ jobs:
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
           SOURCE_MODE: ${{ inputs.source_mode }}
           KMI_LABEL: ${{ env.KMI_LABEL }}
+          KSU_ENABLE: ${{ inputs.ksu_enable }}
+          PURE_NET_BASELINE: ${{ inputs.pure_net_baseline }}
           KSU_TAG: ${{ steps.ksu.outputs.ksu_tag || env.KSU_TAG }}
           KSU_VERSION: ${{ steps.ksu.outputs.ksu_version || env.KSU_VERSION }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
@@ -428,6 +458,8 @@ jobs:
             "$GITHUB_WORKSPACE/dist"
           PACKAGED_BASE_VER="$(grep '^BASE_VER=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2-)"
           cat > "$GITHUB_WORKSPACE/dist/META-${{ matrix.variant }}.env" <<EOF
+          KSU_ENABLE=${{ inputs.ksu_enable }}
+          PURE_NET_BASELINE=${{ inputs.pure_net_baseline }}
           KSU_TAG=${{ steps.ksu.outputs.ksu_tag || env.KSU_TAG }}
           KSU_VERSION=${{ steps.ksu.outputs.ksu_version || env.KSU_VERSION }}
           MICODE_COMMIT=${{ env.MICODE_COMMIT }}
@@ -455,7 +487,7 @@ jobs:
           retention-days: 30
 
   release:
-    name: Publish Verified Dual-Edition GitHub Release
+    name: Publish Verified GitHub Release
     needs: [prepare, build]
     if: inputs.publish_release
     runs-on: ubuntu-24.04
@@ -469,7 +501,7 @@ jobs:
           path: release_dist
           merge-multiple: true
 
-      - name: Create unified GitHub Release (HyperOS + AOSP + BBRv3 + Tuner v2.1.0)
+      - name: Create GitHub Release (Pure Boot / KSU + NezhaTuner v2.1.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -488,14 +520,32 @@ jobs:
           cat SHA256SUMS
 
           VARIANT_SLUG="${{ inputs.build_variant == 'both' && 'dual' || inputs.build_variant }}"
-          TAG="nezha-${KMI_LABEL}-${BASE_VER}-${VARIANT_SLUG}-ksu-$(date +'%Y%m%d-%H%M')"
+          if [[ "${KSU_ENABLE:-false}" == "true" ]]; then
+            ROOT_TAG="ksu"
+            ROOT_TITLE="Official KSU ${KSU_TAG}"
+            ROOT_DESC="官方 **KernelSU** (\`tiann/KernelSU\`) \`${KSU_TAG}\` (version \`${KSU_VERSION}\`) — **不含 SUSFS**"
+          else
+            ROOT_TAG="noksu"
+            ROOT_TITLE="No-KSU (Pure Boot)"
+            ROOT_DESC="**No-KSU (Pure Boot)** — 保留您裝置 \`init_boot\` 既有 Root（KernelSU LKM / Magisk / APatch），專為 Horizon Kernel Flasher 設計"
+          fi
+
+          if [[ "${PURE_NET_BASELINE:-true}" == "true" ]]; then
+            PROFILE_SLUG="-purenet"
+            PROFILE_TITLE="Pure Net Baseline"
+          else
+            PROFILE_SLUG=""
+            PROFILE_TITLE="Custom Build"
+          fi
+
+          TAG="nezha-${KMI_LABEL}-${BASE_VER}-${VARIANT_SLUG}-${ROOT_TAG}${PROFILE_SLUG}-$(date +'%Y%m%d-%H%M')"
 
           IS_EXPERIMENTAL="false"
-          if [[ "${{ inputs.qpace_exp }}" == "true" || "${{ inputs.baseband_guard }}" == "true" || "${QPACE_EXP:-false}" == "true" || "${BBG_ENABLE:-false}" == "true" ]]; then
+          if [[ "${PURE_NET_BASELINE:-true}" != "true" && ( "${{ inputs.qpace_exp }}" == "true" || "${{ inputs.baseband_guard }}" == "true" || "${QPACE_EXP:-false}" == "true" || "${BBG_ENABLE:-false}" == "true" ) ]]; then
             IS_EXPERIMENTAL="true"
           fi
 
-          RELEASE_TITLE="Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | Official KSU ${KSU_TAG} + Tuner v2.1.0"
+          RELEASE_TITLE="Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | ${ROOT_TITLE} | ${PROFILE_TITLE} + Tuner v2.1.0"
           EXTRA_FLAGS=()
           if [[ "$IS_EXPERIMENTAL" == "true" ]]; then
             RELEASE_TITLE="[EXPERIMENTAL] ${RELEASE_TITLE}"
@@ -507,19 +557,17 @@ jobs:
 
           - **原始碼來源（Source Mode）**：\`${SOURCE_MODE:-${{ inputs.source_mode }}}\`
           - **基礎分支**：\`${{ inputs.kernel_branch }}\`（Linux \`${BASE_VER}\` / **${KMI_LABEL}**）+ 官方 \`MiCode nezha-w-oss\` 七倉元資料同步（\`Xiaomi_Kernel_OpenSource @ ${MICODE_COMMIT}\`）
-          - **Root 方案**：官方 **KernelSU** (\`tiann/KernelSU\`) \`${KSU_TAG}\` (version \`${KSU_VERSION}\`) — **明確不含 SUSFS**
+          - **Root 模式**：${ROOT_DESC}
+          - **純淨網路基線（Pure Net Baseline）**：\`${PURE_NET_BASELINE:-true}\`（零源碼補丁、不覆寫 KCFLAGS，僅啟用原生 KMI-Safe \`cubic\`/\`bbr\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`cake\` + \`MGLRU\`）
           - **四層防死機保護網**：
             1. **第 1 層**：Image 二進位/大小檢查 + 強制 \`STACKPROTECTOR_STRONG\` / \`KASAN_HW_TAGS\` / \`MODVERSIONS\` / \`ThinLTO\` / \`vmlinux.symvers\` KMI 閘門。
-            2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\` 與零 Panic/Oops）。
-            3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + \`boot\`-only，刷前強制備份當前槽位 \`boot\` 至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`（保留最新 3 份，失敗即中止）。
+            2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、原生 \`cubic/bbr/westwood\` 與零 Panic/Oops）。
+            3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + 嚴格 \`boot\`-only（絕不碰觸 \`init_boot\`、刷機過程不自動寫入模組），刷前強制備份當前槽位 \`boot\` 至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`（保留最新 3 份，失敗即中止）。
             4. **第 4 層**：\`NezhaTuner v2.1.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動建立 \`disable\`）。
 
-          ### 實際啟用旗標清單
-          - **KMI-Safe BBRv3 (\`tcp_bbr3\`)**：\`${BBRV3_ENABLE}\`（關閉時預設為官方 \`cubic\` + \`fq_codel\`）
-          - **ADIOS I/O 排程器**：\`${ADIOS_EFFECTIVE:-false}\`（走 \`aosp_official\` 自動平滑關閉）
-          - **LZ4 / ZSTD 補丁**：\`${{ inputs.lz4_zstd_enable }}\`｜**AutoFDO**：\`${{ inputs.autofdo_enable }}\`｜**Re-Kernel**：\`${{ inputs.rekernel_enable }}\`
-          - **Baseband-guard**：\`${{ inputs.baseband_guard }}\`｜**QPaCE 實驗**：\`${{ inputs.qpace_exp }}\`
-          - **原始未封裝 \`Image\`**：同步保留於 Actions Artifact（\`Image-hyperos\` / \`Image-aosp\`），方便以 \`magiskboot\` 直塞原廠 \`boot.img\` 實測。
+          ### NezhaTuner v2.1.0 獨立配套模組（相容 KernelSU LKM / APatch / Magisk）
+          - 請於 Root 管理器內獨立刷入 **\`NezhaTuner-SM8850-KSU.zip\`**，完整提供暗色深藍／炭灰質感 **WebUI 實機體檢面板**、中華電信（弱訊號 \`westwood\` / 擁擠 \`cake+bbr\` / 遊戲 \`fq+bbr\`）、Wi-Fi 省電、300 Hz 觸控／濕手／邊緣防誤觸、TCL M10 \`mi_disp\` HBM/CABC/DC、大師變焦環全域映射與充電上限保護。
+          - **原始未封裝 \`Image\`**：同步保留於 Actions Artifact（\`Image-hyperos\` / \`Image-aosp\`）。
 
           ### SHA256 校驗
           \`\`\`text
