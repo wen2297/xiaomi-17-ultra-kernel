@@ -13,7 +13,9 @@ KERNEL_VARIANT="${KERNEL_VARIANT:-hyperos}"
 LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-true}"
 BBRV3_ENABLE="${BBRV3_ENABLE:-true}"
 QPACE_EXP="${QPACE_EXP:-false}"
-BBG_ENABLE="${BBG_ENABLE:-false}"
+BBG_ENABLE="${BBG_ENABLE:-${BASEBAND_GUARD:-false}}"
+
+echo "[+] Patch flags: variant=${KERNEL_VARIANT} LZ4_ZSTD=${LZ4_ZSTD_ENABLE} BBRV3=${BBRV3_ENABLE} QPACE_EXP=${QPACE_EXP} BBG=${BBG_ENABLE}"
 
 apply_strict_patch() {
   local label="$1"

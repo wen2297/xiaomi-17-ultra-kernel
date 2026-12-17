@@ -35,11 +35,9 @@ CONFIG_ZRAM_MULTI_COMP=y
 CONFIG_ZRAM_WRITEBACK=y
 CONFIG_NTFS3_FS=y
 
-# --- Power Saving & KMI-Safe Overhead Trimming ---
+# --- Power Saving Optimization (keep stock GKI WQ_WATCHDOG / PID_IN_CONTEXTIDR defaults) ---
 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
 CONFIG_PM_WAKELOCKS_GC=y
-CONFIG_WQ_WATCHDOG=n
-CONFIG_PID_IN_CONTEXTIDR=n
 
 # --- Mountify / tmpfs xattr & POSIX ACL support ---
 CONFIG_TMPFS_XATTR=y
@@ -53,7 +51,6 @@ CONFIG_TCP_CONG_WESTWOOD=y
 CONFIG_TCP_CONG_VEGAS=n
 CONFIG_TCP_CONG_NV=n
 CONFIG_TCP_CONG_HTCP=n
-CONFIG_TCP_CONG_BRUTAL=n
 
 # --- Low-Latency / Anti-Bufferbloat Queue Disciplines ---
 CONFIG_NET_SCH_FQ=y

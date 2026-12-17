@@ -169,12 +169,10 @@ else
   echo "[+] AutoFDO disabled (AUTOFDO_ENABLE=${AUTOFDO_ENABLE}); using ThinLTO for fast build."
 fi
 
-# 9. Enforce strict red lines & KMI-safe trimming (preserve SOFTLOCKUP_DETECTOR, KASAN_HW_TAGS, KFENCE, SCHEDSTATS, FTRACE, ZRAM=m)
+# 9. Enforce strict red lines (preserve stock GKI WQ_WATCHDOG, PID_IN_CONTEXTIDR, SOFTLOCKUP_DETECTOR, KASAN_HW_TAGS, KFENCE, SCHEDSTATS, FTRACE, ZRAM=m)
 kcfg \
   --disable KSU_SUSFS \
   --disable HEADERS_INSTALL \
-  --disable WQ_WATCHDOG \
-  --disable PID_IN_CONTEXTIDR \
   --disable IP_SET \
   --disable IP6_NF_NAT \
   --disable IP6_NF_TARGET_MASQUERADE \

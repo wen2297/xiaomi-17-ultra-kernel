@@ -12,6 +12,14 @@ on:
           - 'both'
           - 'hyperos'
           - 'aosp'
+      source_mode:
+        description: 'GKI 原始碼來源（aosp_official = 純淨 Google 官方 AOSP GKI，排除第三方預打補丁；cctv18_mirror = 鏡像樹，含 ADIOS）'
+        required: true
+        type: choice
+        default: 'aosp_official'
+        options:
+          - 'aosp_official'
+          - 'cctv18_mirror'
       kernel_branch:
         description: 'GKI android16-6.12 分支（2026-03/2026-12 -> KMI6-HyperOS4；2025-06 -> KMI5-HyperOS3）'
         required: true
@@ -22,7 +30,7 @@ on:
           - 'android16-6.12-2026-12'
           - 'android16-6.12-2025-06'
       ksu_ref:
-        description: '官方 KernelSU (tiann/KernelSU) 版本（不含 SUSFS）'
+        description: '官方 KernelSU (tiann/KernelSU) 標籤或分支（例如 v3.3.1 或其他穩定 tag，不含 SUSFS）'
         required: true
         type: string
         default: 'v3.3.1'
@@ -144,41 +152,48 @@ jobs:
 
       - name: Configure ccache
         run: |
-          echo "CCACHE_DIR=$HOME/.ccache-nezha-${{ inputs.kernel_branch }}" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$HOME/.ccache-nezha-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}" >> "$GITHUB_ENV"
           echo "CCACHE_MAXSIZE=2.2G" >> "$GITHUB_ENV"
 
       - name: Restore ccache
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-${{ github.run_id }}
+          key: ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-${{ github.run_id }}
           restore-keys: |
-            ccache-nezha-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-
-            ccache-nezha-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-
-            ccache-nezha-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-
+            ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-
+            ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-
+            ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-
 
-      - name: Download android16-6.12 GKI source & Clang 19 / Rust / build-tools
+      - name: Download android16-6.12 GKI source (${{ inputs.source_mode }}) & Clang 19 / Rust / build-tools
         run: |
           source configs/sm8850_base.env
           WORKDIR="$GITHUB_WORKSPACE/kernel_workspace"
           rm -rf "$WORKDIR"
           mkdir -p "$WORKDIR/clang19" "$WORKDIR/rust"
 
-          echo "[+] Downloading GKI source (${{ inputs.kernel_branch }}) and LLVM Clang 19 r536225..."
+          echo "[+] Downloading GKI source (mode=${{ inputs.source_mode }}, branch=${{ inputs.kernel_branch }}) and LLVM Clang 19 r536225..."
           PIDS=()
 
           (
-            if git ls-remote --exit-code --heads "${GKI_COMMON_REPO}.git" "${{ inputs.kernel_branch }}" >/dev/null 2>&1; then
-              aria2c -q -s16 -x16 -k1M \
-                "${GKI_COMMON_REPO}/archive/refs/heads/${{ inputs.kernel_branch }}.zip" \
-                -d "$WORKDIR" -o common.zip
-              unzip -q "$WORKDIR/common.zip" -d "$WORKDIR"
-              mv "$WORKDIR/android_gki_kernel_common-${{ inputs.kernel_branch }}" "$WORKDIR/common"
-              rm -f "$WORKDIR/common.zip"
-            else
-              echo "[+] Branch ${{ inputs.kernel_branch }} not in mirror; cloning from AOSP common..."
+            if [[ "${{ inputs.source_mode }}" == "aosp_official" ]]; then
+              echo "[+] Source Mode = aosp_official: cloning pure Google AOSP GKI (${GKI_AOSP_FALLBACK_REPO})..."
               git clone --depth=1 --branch "${{ inputs.kernel_branch }}" "${GKI_AOSP_FALLBACK_REPO}" "$WORKDIR/common" \
                 || git clone --depth=1 --branch "android16-6.12" "${GKI_AOSP_FALLBACK_REPO}" "$WORKDIR/common"
+            else
+              echo "[+] Source Mode = cctv18_mirror: downloading from ${GKI_COMMON_REPO}..."
+              if git ls-remote --exit-code --heads "${GKI_COMMON_REPO}.git" "${{ inputs.kernel_branch }}" >/dev/null 2>&1; then
+                aria2c -q -s16 -x16 -k1M \
+                  "${GKI_COMMON_REPO}/archive/refs/heads/${{ inputs.kernel_branch }}.zip" \
+                  -d "$WORKDIR" -o common.zip
+                unzip -q "$WORKDIR/common.zip" -d "$WORKDIR"
+                mv "$WORKDIR/android_gki_kernel_common-${{ inputs.kernel_branch }}" "$WORKDIR/common"
+                rm -f "$WORKDIR/common.zip"
+              else
+                echo "[WARN] Branch ${{ inputs.kernel_branch }} not in cctv18 mirror; falling back to AOSP official..."
+                git clone --depth=1 --branch "${{ inputs.kernel_branch }}" "${GKI_AOSP_FALLBACK_REPO}" "$WORKDIR/common" \
+                  || git clone --depth=1 --branch "android16-6.12" "${GKI_AOSP_FALLBACK_REPO}" "$WORKDIR/common"
+              fi
             fi
           ) &
           PIDS+=($!)
@@ -367,7 +382,7 @@ jobs:
         uses: actions/cache/save@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-${{ github.run_id }}
+          key: ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-afdo-${{ inputs.autofdo_enable }}-ksu-${{ inputs.ksu_ref }}-${{ matrix.variant }}-${{ github.run_id }}
 
       - name: Layer 2 Anti-Brick Gate — QEMU ARM64 Boot Smoke Test (${{ matrix.variant }})
         env:
@@ -393,6 +408,7 @@ jobs:
         env:
           KERNEL_VARIANT: ${{ matrix.variant }}
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
+          SOURCE_MODE: ${{ inputs.source_mode }}
           KMI_LABEL: ${{ env.KMI_LABEL }}
           KSU_TAG: ${{ steps.ksu.outputs.ksu_tag || env.KSU_TAG }}
           KSU_VERSION: ${{ steps.ksu.outputs.ksu_version || env.KSU_VERSION }}
@@ -404,6 +420,7 @@ jobs:
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
           BBR_DEFAULT: ${{ inputs.bbr_default }}
           QPACE_EXP: ${{ inputs.qpace_exp }}
+          AUTOFDO_ENABLE: ${{ inputs.autofdo_enable }}
         run: |
           scripts/package_anykernel3.sh \
             "$GITHUB_WORKSPACE/kernel_workspace" \
@@ -414,6 +431,7 @@ jobs:
           KSU_TAG=${{ steps.ksu.outputs.ksu_tag || env.KSU_TAG }}
           KSU_VERSION=${{ steps.ksu.outputs.ksu_version || env.KSU_VERSION }}
           MICODE_COMMIT=${{ env.MICODE_COMMIT }}
+          SOURCE_MODE=${{ inputs.source_mode }}
           KMI_LABEL=${{ env.KMI_LABEL }}
           BASE_VER=${PACKAGED_BASE_VER}
           ADIOS_EFFECTIVE=${{ env.ADIOS_EFFECTIVE }}
@@ -428,6 +446,7 @@ jobs:
           name: nezha-dist-${{ matrix.variant }}
           path: |
             dist/AnyKernel3-*.zip
+            dist/Image-*
             dist/NezhaTuner-SM8850-KSU.zip
             dist/BUILD_INFO-*.txt
             dist/kernel-*.config
@@ -476,7 +495,7 @@ jobs:
             IS_EXPERIMENTAL="true"
           fi
 
-          RELEASE_TITLE="Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | Official KSU ${KSU_TAG} + BBRv3 + Tuner v2.1.0"
+          RELEASE_TITLE="Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | Official KSU ${KSU_TAG} + Tuner v2.1.0"
           EXTRA_FLAGS=()
           if [[ "$IS_EXPERIMENTAL" == "true" ]]; then
             RELEASE_TITLE="[EXPERIMENTAL] ${RELEASE_TITLE}"
@@ -486,19 +505,21 @@ jobs:
           cat > RELEASE_NOTES.md <<EOF
           ## ${RELEASE_TITLE}
 
+          - **原始碼來源（Source Mode）**：\`${SOURCE_MODE:-${{ inputs.source_mode }}}\`
           - **基礎分支**：\`${{ inputs.kernel_branch }}\`（Linux \`${BASE_VER}\` / **${KMI_LABEL}**）+ 官方 \`MiCode nezha-w-oss\` 七倉元資料同步（\`Xiaomi_Kernel_OpenSource @ ${MICODE_COMMIT}\`）
           - **Root 方案**：官方 **KernelSU** (\`tiann/KernelSU\`) \`${KSU_TAG}\` (version \`${KSU_VERSION}\`) — **明確不含 SUSFS**
           - **四層防死機保護網**：
             1. **第 1 層**：Image 二進位/大小檢查 + 強制 \`STACKPROTECTOR_STRONG\` / \`KASAN_HW_TAGS\` / \`MODVERSIONS\` / \`ThinLTO\` / \`vmlinux.symvers\` KMI 閘門。
-            2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`bbr3\` 註冊與零 Panic/Oops）。
+            2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\` 與零 Panic/Oops）。
             3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + \`boot\`-only，刷前強制備份當前槽位 \`boot\` 至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`（保留最新 3 份，失敗即中止）。
             4. **第 4 層**：\`NezhaTuner v2.1.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動建立 \`disable\`）。
 
-          ### 內核亮點與精簡安全配置
-          - **KMI-Safe BBRv3 (\`tcp_bbr3\`)**：\`${BBRV3_ENABLE}\`（與 \`bbr\` / \`cubic\` / \`westwood\` 並存，零修改 \`tcp_sock\`/\`rate_sample\` 偏移）。
-          - **ADIOS I/O 排程器**：\`${ADIOS_EFFECTIVE:-true}\`（自動偵測樹內支援度，支援純 AOSP 分支平滑降級）。
-          - **KMI-Safe 微精簡**：關閉 \`WQ_WATCHDOG\` 與 \`PID_IN_CONTEXTIDR\` 背景開銷；完整保留 \`SOFTLOCKUP_DETECTOR\`、\`KASAN_HW_TAGS\`、\`KFENCE\`、\`SCHEDSTATS\`、\`FTRACE\` 與 \`ZRAM=m\`。
-          - **NezhaTuner v2.1.0（含 KernelSU WebUI 實機體檢面板）**：FIFO 事件驅動 + 純 Shell 內建讀取去重、ADIOS 3 動態延遲調參、UFS 4.1 息屏 1.5ms 激進休眠 + VM 寫回批次化、息屏充電上限回充修復、以及 WebUI 實機體檢指標（\`io_sched\` / \`wifi_powersave\` / \`core_min_cpus\` / \`pstore_crash\`）。
+          ### 實際啟用旗標清單
+          - **KMI-Safe BBRv3 (\`tcp_bbr3\`)**：\`${BBRV3_ENABLE}\`（關閉時預設為官方 \`cubic\` + \`fq_codel\`）
+          - **ADIOS I/O 排程器**：\`${ADIOS_EFFECTIVE:-false}\`（走 \`aosp_official\` 自動平滑關閉）
+          - **LZ4 / ZSTD 補丁**：\`${{ inputs.lz4_zstd_enable }}\`｜**AutoFDO**：\`${{ inputs.autofdo_enable }}\`｜**Re-Kernel**：\`${{ inputs.rekernel_enable }}\`
+          - **Baseband-guard**：\`${{ inputs.baseband_guard }}\`｜**QPaCE 實驗**：\`${{ inputs.qpace_exp }}\`
+          - **原始未封裝 \`Image\`**：同步保留於 Actions Artifact（\`Image-hyperos\` / \`Image-aosp\`），方便以 \`magiskboot\` 直塞原廠 \`boot.img\` 實測。
 
           ### SHA256 校驗
           \`\`\`text

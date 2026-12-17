@@ -15,13 +15,17 @@ source "$REPO_ROOT/configs/sm8850_base.env"
 
 KERNEL_VARIANT="${KERNEL_VARIANT:-hyperos}"
 KERNEL_BRANCH="${KERNEL_BRANCH:-android16-6.12-2026-03}"
+SOURCE_MODE="${SOURCE_MODE:-aosp_official}"
 KMI_LABEL="${KMI_LABEL:-KMI6-HyperOS4}"
 ADIOS_ENABLE="${ADIOS_ENABLE:-true}"
 ADIOS_EFFECTIVE="${ADIOS_EFFECTIVE:-$ADIOS_ENABLE}"
 REKERNEL_ENABLE="${REKERNEL_ENABLE:-false}"
+LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-true}"
 BBRV3_ENABLE="${BBRV3_ENABLE:-true}"
+BBR_DEFAULT="${BBR_DEFAULT:-false}"
 QPACE_EXP="${QPACE_EXP:-false}"
 BBG_ENABLE="${BBG_ENABLE:-false}"
+AUTOFDO_ENABLE="${AUTOFDO_ENABLE:-false}"
 
 if [[ "$KERNEL_VARIANT" == "aosp" ]]; then
   VARIANT_TAG="AOSP"
@@ -253,23 +257,25 @@ KSU_VER_STR="${KSU_VERSION:-unknown}"
 cat > "$AK3_DIR/BUILD_INFO.txt" <<EOF
 Device: Xiaomi 17 Ultra (nezha) / SM8850
 Edition: ${VARIANT_TITLE} (${VARIANT_TAG} / ${KMI_LABEL})
+Source Mode: ${SOURCE_MODE}
+Base Branch: ${KERNEL_BRANCH}
 Kernel Release: ${KERNEL_RELEASE}
 Kernel Banner: ${KERNEL_BANNER}
-Base Branch: ${KERNEL_BRANCH}
 MiCode Reference: MiCode nezha-w-oss (Xiaomi_Kernel_OpenSource @ ${MICODE_COMMIT:-unknown})
 Root Solution: Official KernelSU (tiann/KernelSU) ${KSU_TAG_STR} (version ${KSU_VER_STR}, NO SUSFS)
 Security & Anti-Brick Gates:
   - StackProtector Strong + KASAN HW Tags + ThinLTO + Modversions: verified
-  - CVE-2026-43499 + CVE-2026-53166 rtmutex fix: verified
   - QEMU ARM64 Boot Smoke Test: verified
   - AnyKernel3 Pre-Flash Auto-Backup (boot-only, nezha device-locked): enabled
-Variant & Feature Flags:
+Effective Feature Flags:
   - Re-Kernel: ${REKERNEL_ENABLE} (HyperOS default off; AOSP always off)
-  - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE}
-  - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE}
+  - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (bbr_default=${BBR_DEFAULT})
+  - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
+  - LZ4 1.10.0 + ZSTD 1.5.7 Patches: ${LZ4_ZSTD_ENABLE}
+  - AutoFDO Profile: ${AUTOFDO_ENABLE}
   - Baseband-guard (pinned ${BBG_COMMIT}): ${BBG_ENABLE}
   - QPaCE Experimental (qpace-canoe): ${QPACE_EXP}
-  - LZ4 1.10.0 (ARMv8 ASM) + ZSTD 1.5.7 + NTFS3: enabled
+  - NTFS3 Filesystem: enabled
   - Companion Module: NezhaTuner v2.1.0 (FIFO Event-Driven + WebUI + nezha-w-oss calibrated)
 Build Time: ${BUILD_TIME}
 EOF
@@ -295,6 +301,7 @@ for req in 'META-INF/com/google/android/update-binary' 'tools/ak3-core.sh' 'tool
   grep -Fq "$req" <<<"$ZIP_LIST" || { echo "[ERROR] Zip missing $req" >&2; exit 1; }
 done
 
+cp -f "$IMAGE" "$DIST_DIR/Image-${KERNEL_VARIANT}"
 cp -f "$DOT_CONFIG" "$DIST_DIR/kernel-${KERNEL_VARIANT}.config"
 cp -f "$AK3_DIR/BUILD_INFO.txt" "$DIST_DIR/BUILD_INFO-${KERNEL_VARIANT}.txt"
 
