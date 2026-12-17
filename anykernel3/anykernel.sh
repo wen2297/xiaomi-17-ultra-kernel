@@ -42,16 +42,21 @@ ui_print " Strictly boot-only (preserves init_boot Root)";
 ui_print "==============================================";
 
 sync;
+sleep 0.5;
 chmod -R 755 "$AKHOME/tools";
 
-# Layer 3 Anti-Brick: Mandatory pre-flash backup of current active boot partition
-SLOT_SUFFIX="$(getprop ro.boot.slot_suffix 2>/dev/null)"
-BOOT_DEV="/dev/block/by-name/boot${SLOT_SUFFIX}"
-[ -e "$BOOT_DEV" ] || BOOT_DEV="/dev/block/bootdevice/by-name/boot${SLOT_SUFFIX}"
-[ -e "$BOOT_DEV" ] || BOOT_DEV="/dev/block/by-name/boot"
+# Layer 3 Anti-Brick: Mandatory pre-flash backup of target boot partition ($BLOCK / $SLOT)
+SLOT_SUFFIX="${SLOT:-$(getprop ro.boot.slot_suffix 2>/dev/null)}"
+if [ -n "${BLOCK:-}" ] && [ -e "$BLOCK" ]; then
+    BOOT_DEV="$BLOCK"
+else
+    BOOT_DEV="/dev/block/by-name/boot${SLOT_SUFFIX}"
+    [ -e "$BOOT_DEV" ] || BOOT_DEV="/dev/block/bootdevice/by-name/boot${SLOT_SUFFIX}"
+    [ -e "$BOOT_DEV" ] || BOOT_DEV="/dev/block/by-name/boot"
+fi
 
 if [ ! -e "$BOOT_DEV" ]; then
-    abort "Anti-Brick Abort: Cannot locate active boot block device ($BOOT_DEV)!";
+    abort "Anti-Brick Abort: Cannot locate target boot block device ($BOOT_DEV)!";
 fi
 
 BK_STAMP="$(date +'%Y%m%d-%H%M%S' 2>/dev/null || echo 'backup')"

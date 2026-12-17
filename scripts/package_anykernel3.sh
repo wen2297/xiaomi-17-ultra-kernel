@@ -49,7 +49,7 @@ fi
 
 if [[ "$PURE_NET_BASELINE" == "true" ]]; then
   PROFILE_TAG="-PureNet"
-  PROFILE_DESC="Pure Net Baseline (Zero Source Patches, Native BBR/Westwood/FQ/FQ_CoDel/CAKE + MGLRU)"
+  PROFILE_DESC="Pure Net Baseline (Mandatory SM8850 DRM Fix Only + LTO=none/GENDWARFKSYMS + Native BBR/Westwood/FQ/FQ_CoDel/CAKE + MGLRU)"
 else
   PROFILE_TAG=""
   PROFILE_DESC="Custom Patch Build"
@@ -64,11 +64,15 @@ verify_dot_config() {
 
   echo "[+] Verifying .config red lines & feature flags (${VARIANT_TITLE} | ${ROOT_BANNER} | PureNet=${PURE_NET_BASELINE})..."
 
-  # Mandatory common GKI security, KMI & native network/MGLRU assertions
+  # Mandatory common GKI security, KMI (LTO_NONE + GENDWARFKSYMS + DWARF5 + modules), & native network/MGLRU assertions
   for cfg in \
     CONFIG_STACKPROTECTOR_STRONG=y \
     CONFIG_MODVERSIONS=y \
-    CONFIG_LTO_CLANG_THIN=y \
+    CONFIG_LTO_NONE=y \
+    CONFIG_GENDWARFKSYMS=y \
+    CONFIG_DEBUG_INFO_DWARF5=y \
+    CONFIG_RFKILL=m \
+    CONFIG_ZRAM=m \
     CONFIG_KASAN_HW_TAGS=y \
     CONFIG_KPROBES=y \
     CONFIG_HZ_250=y \
@@ -85,6 +89,15 @@ verify_dot_config() {
     grep -Fxq "$cfg" "$dot_config" || { echo "[ERROR] Mandatory option $cfg missing in .config!" >&2; exit 1; }
   done
 
+  case "$KERNEL_BRANCH" in
+    android16-6.12-2026-03|android16-6.12-2026-12)
+      grep -Fxq 'CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX=1024' "$dot_config" || {
+        echo "[ERROR] Mandatory 2026 GKI option CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX=1024 missing in .config!" >&2
+        exit 1
+      }
+      ;;
+  esac
+
   # KernelSU assertion (strictly match KSU_ENABLE)
   if [[ "$KSU_ENABLE" == "true" ]]; then
     grep -Fxq 'CONFIG_KSU=y' "$dot_config" || { echo "[ERROR] CONFIG_KSU=y missing when KSU_ENABLE=true!" >&2; exit 1; }
@@ -97,7 +110,7 @@ verify_dot_config() {
 
   # Non-pure-baseline feature assertions
   if [[ "$PURE_NET_BASELINE" != "true" ]]; then
-    for extra_cfg in CONFIG_RFKILL=y CONFIG_PM_WAKELOCKS_GC=y CONFIG_NTFS3_FS=y; do
+    for extra_cfg in CONFIG_PM_WAKELOCKS_GC=y CONFIG_NTFS3_FS=y; do
       grep -Fxq "$extra_cfg" "$dot_config" || { echo "[ERROR] Custom option $extra_cfg missing in .config!" >&2; exit 1; }
     done
     if [[ "$ADIOS_EFFECTIVE" == "true" ]]; then
@@ -130,10 +143,17 @@ verify_dot_config() {
     fi
   fi
 
-  # Strictly forbidden options in ALL modes (SUSFS, built-in ZRAM conflict, transparent proxy, Droidspaces, unused TCP)
+  # Strictly forbidden options in ALL modes (LTO/genksyms ABI break, built-in module conflicts, trimming/sig-protect, SUSFS, etc.)
   for forbidden in \
-    CONFIG_KSU_SUSFS=y \
+    CONFIG_LTO_CLANG_THIN=y \
+    CONFIG_LTO_CLANG_FULL=y \
+    CONFIG_GENKSYMS=y \
+    CONFIG_RFKILL=y \
     CONFIG_ZRAM=y \
+    CONFIG_TRIM_UNUSED_KSYMS=y \
+    CONFIG_MODULE_SIG_FORCE=y \
+    CONFIG_MODULE_SIG_PROTECT=y \
+    CONFIG_KSU_SUSFS=y \
     CONFIG_IP_SET=y \
     CONFIG_IP6_NF_NAT=y \
     CONFIG_SYSVIPC=y \
@@ -206,6 +226,8 @@ echo "    Base Ver: $BASE_VER"
 verify_dot_config "$DOT_CONFIG"
 
 # 3. KMI / vmlinux.symvers (or Module.symvers) integrity gate (and stgdiff if available)
+MODULE_LAYOUT_CRC="unknown"
+VENDOR_DATA_PAD_CRC="unknown"
 if [[ -n "$SYMVERS" && -f "$SYMVERS" ]]; then
   SYMVERS_NAME="$(basename "$SYMVERS")"
   SYM_COUNT="$(wc -l < "$SYMVERS")"
@@ -214,7 +236,7 @@ if [[ -n "$SYMVERS" && -f "$SYMVERS" ]]; then
     echo "[ERROR] ${SYMVERS_NAME} appears truncated (${SYM_COUNT} symbols)!" >&2
     exit 1
   fi
-  for kmi_sym in tcp_register_congestion_control tcp_unregister_congestion_control drm_atomic_helper_check_modeset; do
+  for kmi_sym in module_layout vendor_data_pad tcp_register_congestion_control tcp_unregister_congestion_control drm_atomic_helper_check_modeset; do
     if ! awk -v sym="$kmi_sym" '$2 == sym { found=1; exit } END { exit (found ? 0 : 1) }' "$SYMVERS"; then
       echo "[ERROR] Core KMI symbol '${kmi_sym}' missing from ${SYMVERS_NAME}!" >&2
       echo "--- ${SYMVERS_NAME} head ---" >&2
@@ -224,6 +246,14 @@ if [[ -n "$SYMVERS" && -f "$SYMVERS" ]]; then
       exit 1
     fi
   done
+  MODULE_LAYOUT_CRC="$(awk '$2 == "module_layout" { print $1; exit }' "$SYMVERS")"
+  VENDOR_DATA_PAD_CRC="$(awk '$2 == "vendor_data_pad" { print $1; exit }' "$SYMVERS")"
+  echo "    CRC module_layout:   ${MODULE_LAYOUT_CRC:-missing}"
+  echo "    CRC vendor_data_pad: ${VENDOR_DATA_PAD_CRC:-missing}"
+  if [[ "${VENDOR_DATA_PAD_CRC,,}" == "0xa4519653" ]]; then
+    echo "[ERROR] vendor_data_pad CRC is 0xa4519653 (unstable DWARF array size)! KBUILD_GENDWARFKSYMS_STABLE=1 did not take effect — stock vendor_dlkm will reject sched_walt.ko and panic at boot!" >&2
+    exit 1
+  fi
   if command -v stgdiff >/dev/null 2>&1 && [[ -f "$WORKDIR/common/android/abi_gki_aarch64.stg" && -f "$OUT_DIR/vmlinux.stg" ]]; then
     echo "[+] Running stgdiff KMI ABI comparison..."
     stgdiff --stg "$WORKDIR/common/android/abi_gki_aarch64.stg" "$OUT_DIR/vmlinux.stg" --format small
@@ -294,18 +324,19 @@ Kernel Banner: ${KERNEL_BANNER}
 MiCode Reference: MiCode nezha-w-oss (Xiaomi_Kernel_OpenSource @ ${MICODE_COMMIT:-unknown})
 Root Mode: ${ROOT_LABEL}
 Security & Anti-Brick Gates:
-  - StackProtector Strong + KASAN HW Tags + ThinLTO + Modversions: verified
+  - StackProtector Strong + KASAN HW Tags + LTO=none + GENDWARFKSYMS (--stable) + DWARF5 + Modversions (RFKILL=m, ZRAM=m): verified
+  - KMI Symbol CRCs: module_layout=${MODULE_LAYOUT_CRC:-unknown}, vendor_data_pad=${VENDOR_DATA_PAD_CRC:-unknown}
   - QEMU ARM64 Boot Smoke Test: verified
   - AnyKernel3 Strictly Boot-Only (nezha locked, pre-flash boot backup, never touches init_boot or modules): enabled
 Effective Feature Flags:
-  - Pure Net Baseline (Zero Source Patches): ${PURE_NET_BASELINE}
+  - Pure Net Baseline (Mandatory SM8850 DRM Fix Only + Native Kconfig): ${PURE_NET_BASELINE}
   - Built-in GKI KernelSU: ${KSU_ENABLE}
-  - Native TCP Suite: cubic (default), bbr, westwood + fq_codel (default), fq, cake + MGLRU
+  - Native TCP Suite: cubic (default), bbr, westwood + fq_codel (default), fq, cake + MGLRU + WQ_POWER_EFFICIENT_DEFAULT
   - KMI-Safe BBRv3 (tcp_bbr3): $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "false (pure baseline)" || echo "${BBRV3_ENABLE} (bbr_default=${BBR_DEFAULT})" )
   - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE}
   - LZ4 / ZSTD Patches: $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "false (pure baseline)" || echo "${LZ4_ZSTD_ENABLE}" )
   - Re-Kernel: $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "false (pure baseline)" || echo "${REKERNEL_ENABLE}" )
-  - AutoFDO Profile: $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "false (pure baseline)" || echo "${AUTOFDO_ENABLE}" )
+  - AutoFDO Profile: $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "stock gki_defconfig (no profile)" || echo "${AUTOFDO_ENABLE}" )
   - Baseband-guard: $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "false (pure baseline)" || echo "${BBG_ENABLE}" )
   - QPaCE Experimental: $( [[ "$PURE_NET_BASELINE" == "true" ]] && echo "false (pure baseline)" || echo "${QPACE_EXP}" )
   - Companion Module (install separately in KernelSU/APatch/Magisk Manager): NezhaTuner-SM8850-KSU.zip v2.1.0

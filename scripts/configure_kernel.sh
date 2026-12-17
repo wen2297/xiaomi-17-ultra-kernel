@@ -6,10 +6,14 @@ set -euo pipefail
 #   - Dual KMI generation mapping:
 #       android16-6.12-2025-06 (6.12.23) -> android16-5 (KMI5-HyperOS3)
 #       android16-6.12-2026-03 (6.12.69) / android16-6.12-2026-12 (6.12.97) -> android16-6 (KMI6-HyperOS4)
+#   - CRITICAL GKI android16-6.12 ABI rule:
+#       CONFIG_GENDWARFKSYMS depends on !LTO (and CONFIG_RUST depends on !MODVERSIONS || GENDWARFKSYMS).
+#       Stock AOSP GKI android16-6.12 uses CONFIG_LTO_NONE=y + CONFIG_GENDWARFKSYMS=y + CONFIG_DEBUG_INFO_DWARF5=y
+#       and keeps CONFIG_RFKILL=m / CONFIG_ZRAM=m (both shipped in stock system_dlkm / vendor_dlkm).
+#       Enabling LTO_CLANG_THIN/FULL silently kills GENDWARFKSYMS and falls back to genksyms, breaking all module CRCs!
 #   - PURE_NET_BASELINE=true (default):
-#       Zero source patches / zero third-party fragments. Enables only 100% native KMI-safe
-#       TCP congestion algorithms (cubic/bbr/westwood), qdiscs (fq/fq_codel/cake), and MGLRU
-#       on top of stock gki_defconfig, with optional KSU_ENABLE (default false).
+#       Only mandatory Xiaomi SM8850 DRM boot fix + native KMI-safe TCP congestion algorithms
+#       (cubic/bbr/westwood), qdiscs (fq/fq_codel/cake), MGLRU, power-efficient WQ, tmpfs xattr/ACL.
 #   - PURE_NET_BASELINE=false:
 #       Full custom fragment mode (HyperOS / AOSP) with optional BBRv3, ADIOS, Re-Kernel, BBG, QPaCE.
 
@@ -51,7 +55,7 @@ case "$KERNEL_BRANCH" in
     ;;
 esac
 
-# Build clean UTS_RELEASE localversion suffix
+# Build clean UTS_RELEASE localversion suffix (matching stock *-4k and <= 63 chars total)
 if [[ -n "${KERNEL_SUFFIX:-}" ]]; then
   CLEAN_SUFFIX="${KERNEL_SUFFIX#-}"
   CLEAN_SUFFIX="$(sed -E "s/^android16-[0-9]+/${KMI_GEN}/" <<<"$CLEAN_SUFFIX")"
@@ -69,39 +73,60 @@ else
   fi
 fi
 
-# Clean -dirty / scm_version suffixes
+[[ "$CLEAN_SUFFIX" == *-4k ]] || CLEAN_SUFFIX="${CLEAN_SUFFIX}-4k"
+
+if (( ${#CLEAN_SUFFIX} > 55 )); then
+  echo "[ERROR] LOCALVERSION '-${CLEAN_SUFFIX}' exceeds 55 chars (risks 64-byte UTS_RELEASE overflow with 6.12.69- prefix)!" >&2
+  exit 1
+fi
+
+# Clean -dirty / scm_version suffixes & pin empty .scmversion
 SETLOCALVERSION="$COMMON_DIR/scripts/setlocalversion"
 sed -i 's/ -dirty//g' "$SETLOCALVERSION"
 sed -i 's/${scm_version}//g' "$SETLOCALVERSION"
+: > "$COMMON_DIR/.scmversion"
 
 # Helper wrapping kernel tree's scripts/config
 kcfg() {
   "$KCONFIG_TOOL" --file "$DEFCONFIG" "$@"
 }
 
-kcfg --set-str LOCALVERSION "-${CLEAN_SUFFIX}"
-kcfg --disable LOCALVERSION_AUTO --disable HEADERS_INSTALL
+# Common non-negotiable GKI KMI / ABI baseline (LTO_NONE + GENDWARFKSYMS + DWARF5 + clean UTS)
+kcfg \
+  --set-str LOCALVERSION "-${CLEAN_SUFFIX}" \
+  --disable LOCALVERSION_AUTO \
+  --disable HEADERS_INSTALL \
+  --disable TRIM_UNUSED_KSYMS \
+  --disable MODULE_SIG_FORCE \
+  --set-str MODULE_SIG_PROTECT_LIST "" \
+  --enable LTO_NONE \
+  --disable LTO_CLANG_THIN \
+  --disable LTO_CLANG_FULL \
+  --enable MODVERSIONS \
+  --enable GENDWARFKSYMS \
+  --enable DEBUG_INFO_DWARF5
 
 # ==============================================================================
-# Mode A: PURE_NET_BASELINE=true (Zero source patches, native KMI-Safe Kconfig only)
+# Mode A: PURE_NET_BASELINE=true (Mandatory Xiaomi DRM fix + Native KMI-Safe Kconfig only)
 # ==============================================================================
 if [[ "$PURE_NET_BASELINE" == "true" ]]; then
   echo "[+] Configuring PURE NET BASELINE (KMI=${KMI_LABEL}, variant=${KERNEL_VARIANT}, KSU=${KSU_ENABLE}, LOCALVERSION=-${CLEAN_SUFFIX})..."
 
-  # Enable ThinLTO (100% KMI-safe & avoids Full LTO OOM on CI) and lock mandatory GKI baseline options
+  # Preserve stock LTO_NONE + GENDWARFKSYMS + DWARF5 + RFKILL=m + ZRAM=m + stock AUTOFDO_CLANG,
+  # and enable only KMI-safe native network algorithms, MGLRU, power-efficient WQ, and tmpfs xattr/ACL.
   kcfg \
-    --disable LTO_NONE \
-    --disable LTO_CLANG_FULL \
-    --enable LTO_CLANG_THIN \
-    --enable RFKILL \
+    --module RFKILL \
+    --module ZRAM \
     --enable STACKPROTECTOR_STRONG \
-    --enable MODVERSIONS \
     --enable KASAN_HW_TAGS \
     --enable KPROBES \
     --enable HZ_250 \
     --enable PREEMPT \
     --enable LIST_HARDENED \
     --enable SERIAL_AMBA_PL011_CONSOLE \
+    --enable WQ_POWER_EFFICIENT_DEFAULT \
+    --enable TMPFS_XATTR \
+    --enable TMPFS_POSIX_ACL \
     --enable TCP_CONG_ADVANCED \
     --enable TCP_CONG_CUBIC \
     --enable TCP_CONG_BBR \
@@ -117,11 +142,6 @@ if [[ "$PURE_NET_BASELINE" == "true" ]]; then
     --enable LRU_GEN \
     --enable LRU_GEN_ENABLED
 
-  # Strictly ensure ZRAM remains a module (never =y on boot-only kernels)
-  if grep -Fxq 'CONFIG_ZRAM=y' "$DEFCONFIG"; then
-    kcfg --module ZRAM
-  fi
-
   # Optional GKI KernelSU (default false for Horizon Kernel Flasher / init_boot Root users)
   if [[ "$KSU_ENABLE" == "true" ]]; then
     kcfg --enable KSU --disable KSU_DEBUG --disable KSU_SUSFS
@@ -136,7 +156,7 @@ if [[ "$PURE_NET_BASELINE" == "true" ]]; then
     echo "ADIOS_EFFECTIVE=${ADIOS_EFFECTIVE}" >> "$GITHUB_ENV"
   fi
 
-  echo "[+] Pure Net Baseline gki_defconfig configured cleanly (zero third-party fragments, KSU=${KSU_ENABLE})."
+  echo "[+] Pure Net Baseline gki_defconfig configured cleanly (LTO_NONE + GENDWARFKSYMS, RFKILL=m, ZRAM=m, KSU=${KSU_ENABLE})."
   exit 0
 fi
 
@@ -240,11 +260,22 @@ if [[ "$AUTOFDO_ENABLE" == "true" && -f "$COMMON_DIR/gki/aarch64/afdo/kernel.afd
   kcfg --enable AUTOFDO_CLANG
 else
   kcfg --disable AUTOFDO_CLANG
-  echo "[+] AutoFDO disabled (AUTOFDO_ENABLE=${AUTOFDO_ENABLE}); using ThinLTO for fast build."
+  echo "[+] AutoFDO disabled (AUTOFDO_ENABLE=${AUTOFDO_ENABLE}); using LTO_NONE + GENDWARFKSYMS for ABI parity."
 fi
 
-# Strict red lines
+# Re-apply strict KMI / ABI red lines after fragment merge
 kcfg \
+  --enable LTO_NONE \
+  --disable LTO_CLANG_THIN \
+  --disable LTO_CLANG_FULL \
+  --enable MODVERSIONS \
+  --enable GENDWARFKSYMS \
+  --enable DEBUG_INFO_DWARF5 \
+  --disable TRIM_UNUSED_KSYMS \
+  --disable MODULE_SIG_FORCE \
+  --set-str MODULE_SIG_PROTECT_LIST "" \
+  --module RFKILL \
+  --module ZRAM \
   --disable KSU_SUSFS \
   --disable HEADERS_INSTALL \
   --disable IP_SET \
@@ -257,10 +288,6 @@ kcfg \
   --disable TCP_CONG_NV \
   --disable TCP_CONG_HTCP \
   --disable TCP_CONG_BRUTAL
-
-if grep -Fxq 'CONFIG_ZRAM=y' "$DEFCONFIG"; then
-  kcfg --module ZRAM
-fi
 
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "KMI_GEN=${KMI_GEN}" >> "$GITHUB_ENV"

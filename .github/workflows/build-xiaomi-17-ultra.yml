@@ -21,7 +21,7 @@ on:
           - 'aosp_official'
           - 'cctv18_mirror'
       kernel_branch:
-        description: 'GKI android16-6.12 分支（2026-03/2026-12 -> KMI6-HyperOS4；2025-06 -> KMI5-HyperOS3）'
+        description: 'GKI android16-6.12 分支（預設 2026-03 = 6.12.69 KMI6-HyperOS4；2026-12 = 6.12.97；2025-06 = 6.12.23 舊版僅供參考）'
         required: true
         type: choice
         default: 'android16-6.12-2026-03'
@@ -35,7 +35,7 @@ on:
         type: boolean
         default: false
       pure_net_baseline:
-        description: '【純淨主力】純官方 AOSP GKI 零源碼補丁（不打 LZ4/ZSTD/ADIOS/QPaCE/Re-Kernel/BBG/BBRv3 補丁、不覆寫 KCFLAGS），僅啟用原生網路演算法（BBR/Westwood/FQ/FQ_CoDel/CAKE）與 MGLRU 以完整支援 NezhaTuner 中華電信／Wi-Fi／遊戲調校'
+        description: '【純淨主力】保留 LTO=none + GENDWARFKSYMS --stable 與原廠 ABI 100% 一致 + 小米 SM8850 必要 DRM 顯示修復 + 原生網路演算法（BBR/Westwood/FQ/FQ_CoDel/CAKE）與 MGLRU/省電工作佇列，不打任何第三方額外補丁'
         required: true
         type: boolean
         default: true
@@ -45,10 +45,10 @@ on:
         type: string
         default: 'v3.3.1'
       kernel_suffix:
-        description: '內核版本基礎後綴（將依分支自動對齊 android16-5 / android16-6 與 variant）'
+        description: '內核版本基礎後綴（將依分支自動對齊 android16-5 / android16-6、variant 與 -4k）'
         required: true
         type: string
-        default: 'android16-6-nezha-hyperos4'
+        default: 'android16-6-nezha-hyperos4-4k'
       bbrv3_enable:
         description: '啟用 KMI-safe BBRv3（僅在 pure_net_baseline=false 時生效）'
         required: true
@@ -149,10 +149,10 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            aria2 bc binutils bison ccache cpio curl file flex \
+            aria2 bc binutils bison ccache cpio curl dwarves file flex \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev-arm64-cross \
             git ipxe-qemu libdw-dev libelf-dev libssl-dev make perl python-is-python3 \
-            qemu-system-arm unzip zip
+            qemu-system-arm unzip zip zlib1g-dev
           df -h
 
       - name: Build Nezha SM8850 Adaptive Tuner v2.1.0 (FIFO Event-Driven + WebUI)
@@ -162,18 +162,18 @@ jobs:
 
       - name: Configure ccache
         run: |
-          echo "CCACHE_DIR=$HOME/.ccache-nezha-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$HOME/.ccache-nezha-v2-gendwarf-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}" >> "$GITHUB_ENV"
           echo "CCACHE_MAXSIZE=2.2G" >> "$GITHUB_ENV"
 
       - name: Restore ccache
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-afdo-${{ inputs.autofdo_enable }}-${{ matrix.variant }}-${{ github.run_id }}
+          key: ccache-nezha-v2-gendwarf-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-afdo-${{ inputs.autofdo_enable }}-${{ matrix.variant }}-${{ github.run_id }}
           restore-keys: |
-            ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-afdo-${{ inputs.autofdo_enable }}-${{ matrix.variant }}-
-            ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-afdo-${{ inputs.autofdo_enable }}-
-            ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-
+            ccache-nezha-v2-gendwarf-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-afdo-${{ inputs.autofdo_enable }}-${{ matrix.variant }}-
+            ccache-nezha-v2-gendwarf-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-afdo-${{ inputs.autofdo_enable }}-
+            ccache-nezha-v2-gendwarf-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-
 
       - name: Download android16-6.12 GKI source (${{ inputs.source_mode }}) & Clang 19 / Rust / build-tools
         run: |
@@ -182,14 +182,29 @@ jobs:
           rm -rf "$WORKDIR"
           mkdir -p "$WORKDIR/clang19" "$WORKDIR/rust"
 
+          clone_exact_aosp() {
+            local branch="$1"
+            local dest="$2"
+            local attempt
+            for attempt in 1 2 3; do
+              rm -rf "$dest"
+              if git clone --depth=1 --branch "$branch" "${GKI_AOSP_FALLBACK_REPO}" "$dest"; then
+                return 0
+              fi
+              echo "[WARN] AOSP clone attempt ${attempt}/3 failed for branch '${branch}'; retrying..." >&2
+              sleep 3
+            done
+            echo "[ERROR] Failed to clone AOSP branch '${branch}' from ${GKI_AOSP_FALLBACK_REPO} after 3 attempts. (Hint: legacy 'android16-6.12-2025-06' requires source_mode=cctv18_mirror.)" >&2
+            return 1
+          }
+
           echo "[+] Downloading GKI source (mode=${{ inputs.source_mode }}, branch=${{ inputs.kernel_branch }}) and LLVM Clang 19 r536225..."
           PIDS=()
 
           (
             if [[ "${{ inputs.source_mode }}" == "aosp_official" ]]; then
               echo "[+] Source Mode = aosp_official: cloning pure Google AOSP GKI (${GKI_AOSP_FALLBACK_REPO})..."
-              git clone --depth=1 --branch "${{ inputs.kernel_branch }}" "${GKI_AOSP_FALLBACK_REPO}" "$WORKDIR/common" \
-                || git clone --depth=1 --branch "android16-6.12" "${GKI_AOSP_FALLBACK_REPO}" "$WORKDIR/common"
+              clone_exact_aosp "${{ inputs.kernel_branch }}" "$WORKDIR/common"
             else
               echo "[+] Source Mode = cctv18_mirror: downloading from ${GKI_COMMON_REPO}..."
               if git ls-remote --exit-code --heads "${GKI_COMMON_REPO}.git" "${{ inputs.kernel_branch }}" >/dev/null 2>&1; then
@@ -200,9 +215,8 @@ jobs:
                 mv "$WORKDIR/android_gki_kernel_common-${{ inputs.kernel_branch }}" "$WORKDIR/common"
                 rm -f "$WORKDIR/common.zip"
               else
-                echo "[WARN] Branch ${{ inputs.kernel_branch }} not in cctv18 mirror; falling back to AOSP official..."
-                git clone --depth=1 --branch "${{ inputs.kernel_branch }}" "${GKI_AOSP_FALLBACK_REPO}" "$WORKDIR/common" \
-                  || git clone --depth=1 --branch "android16-6.12" "${GKI_AOSP_FALLBACK_REPO}" "$WORKDIR/common"
+                echo "[WARN] Branch ${{ inputs.kernel_branch }} not in cctv18 mirror; cloning exact branch from AOSP official..."
+                clone_exact_aosp "${{ inputs.kernel_branch }}" "$WORKDIR/common"
               fi
             fi
           ) &
@@ -238,6 +252,26 @@ jobs:
           for pid in "${PIDS[@]}"; do
             wait "$pid"
           done
+
+          if [[ ! -x "$WORKDIR/rust/bin/bindgen" && ! -x "$WORKDIR/build-tools/bin/bindgen" ]]; then
+            echo "[+] bindgen not bundled in toolchain archives; downloading bindgen-cli ${BINDGEN_CLI_VERSION}..."
+            BINDGEN_TAR="$WORKDIR/bindgen-cli.tar.xz"
+            curl -fsSL --retry 3 -o "$BINDGEN_TAR" "$BINDGEN_CLI_URL"
+            printf '%s  %s\n' "$BINDGEN_CLI_SHA256" "$BINDGEN_TAR" | sha256sum -c -
+            BINDGEN_TMP="$WORKDIR/bindgen_tmp"
+            rm -rf "$BINDGEN_TMP"
+            mkdir -p "$BINDGEN_TMP" "$WORKDIR/rust/bin"
+            tar -xf "$BINDGEN_TAR" -C "$BINDGEN_TMP"
+            BINDGEN_BIN="$(find "$BINDGEN_TMP" -type f -name 'bindgen' -print -quit)"
+            if [[ -z "$BINDGEN_BIN" ]]; then
+              echo "[ERROR] Failed to locate 'bindgen' binary in ${BINDGEN_TAR}!" >&2
+              exit 1
+            fi
+            cp -f "$BINDGEN_BIN" "$WORKDIR/rust/bin/bindgen"
+            chmod +x "$WORKDIR/rust/bin/bindgen"
+            rm -rf "$BINDGEN_TMP" "$BINDGEN_TAR"
+          fi
+
           echo "[+] Source and toolchain download verified complete."
 
       - name: Sync MiCode nezha-w-oss 7-repo reference metadata
@@ -312,7 +346,10 @@ jobs:
           export PATH="$WORKDIR/clang19/bin:$WORKDIR/build-tools/bin:$WORKDIR/rust/bin:$PATH"
           export LIBCLANG_PATH="$WORKDIR/clang19/lib"
           export RUSTC="rustc"
+          export HOSTRUSTC="rustc"
           export BINDGEN="bindgen"
+          export KBUILD_GENDWARFKSYMS_STABLE=1
+          export LC_ALL=C
 
           mkdir -p "$CCACHE_DIR"
           ccache -M "$CCACHE_MAXSIZE"
@@ -354,35 +391,55 @@ jobs:
             OBJDUMP=llvm-objdump
             OBJSIZE=llvm-size
             STRIP=llvm-strip
+            RUSTC=rustc
+            HOSTRUSTC=rustc
+            BINDGEN=bindgen
+            KBUILD_GENDWARFKSYMS_STABLE=1
             O=out
           )
 
+          COMMON_REAL_PATH="$(pwd -P)"
+          ROOT_REAL_PATH="$(dirname "$COMMON_REAL_PATH")"
+          BASE_KCFLAGS="-fdebug-prefix-map=${ROOT_REAL_PATH}=. -fmacro-prefix-map=${ROOT_REAL_PATH}=. -ffile-prefix-map=${ROOT_REAL_PATH}=. -no-canonical-prefixes -D__ANDROID_COMMON_KERNEL__"
+
           if [[ "$PURE_NET_BASELINE" == "true" ]]; then
-            echo "[+] PURE_NET_BASELINE=true: using stock official GKI flags (no custom KCFLAGS, no Oryon override, no AutoFDO)."
-            unset KCFLAGS || true
+            echo "[+] PURE_NET_BASELINE=true: using deterministic official GKI KCFLAGS + KBUILD_GENDWARFKSYMS_STABLE=1 (no -O2/-mcpu/AutoFDO profile override)."
+            export KCFLAGS="${BASE_KCFLAGS}"
+            export KCPPFLAGS="${BASE_KCFLAGS}"
           else
             ORYON_FLAGS=""
-            if printf 'int main(void){return 0;}\n' | "$REAL_CLANG" --target=aarch64-linux-gnu -mcpu=oryon-1 -mno-outline -c -x c - -o /dev/null 2>/dev/null; then
-              ORYON_FLAGS="-mcpu=oryon-1 -mno-outline"
-            elif printf 'int main(void){return 0;}\n' | "$REAL_CLANG" --target=aarch64-linux-gnu -mtune=oryon-1 -c -x c - -o /dev/null 2>/dev/null; then
+            if printf 'int main(void){return 0;}\n' | "$REAL_CLANG" --target=aarch64-linux-gnu -mtune=oryon-1 -c -x c - -o /dev/null 2>/dev/null; then
               ORYON_FLAGS="-mtune=oryon-1"
             fi
-            echo "[+] Oryon microarchitecture flags: ${ORYON_FLAGS:-default}"
-            COMMON_REAL_PATH="$(pwd -P)"
-            ROOT_REAL_PATH="$(dirname "$COMMON_REAL_PATH")"
-            export KCFLAGS="-fdebug-prefix-map=${ROOT_REAL_PATH}=. -fmacro-prefix-map=${ROOT_REAL_PATH}=. -ffile-prefix-map=${ROOT_REAL_PATH}=. -no-canonical-prefixes -O2 -pipe ${ORYON_FLAGS} -D__ANDROID_COMMON_KERNEL__"
+            echo "[+] Oryon scheduling tune flags: ${ORYON_FLAGS:-default}"
+            export KCFLAGS="${BASE_KCFLAGS} -O2 -pipe ${ORYON_FLAGS}"
+            export KCPPFLAGS="${BASE_KCFLAGS}"
 
             if [[ "$AUTOFDO_ENABLE" == "true" && -f "$COMMON_DIR/gki/aarch64/afdo/kernel.afdo" ]]; then
-              echo "[+] Passing official GKI AutoFDO profile to ThinLTO build..."
+              echo "[+] Passing official GKI AutoFDO profile to build..."
               MAKE_BASE_ARGS+=(CLANG_AUTOFDO_PROFILE="$COMMON_DIR/gki/aarch64/afdo/kernel.afdo")
             fi
           fi
 
+          echo "=== Toolchain & ABI Verification ==="
+          "$REAL_CLANG" --version | head -n 1
+          ld.lld --version | head -n 1
+          rustc -V || true
+          bindgen --version || true
+          pahole --version || true
+          CC="$REAL_CLANG" RUSTC=rustc BINDGEN=bindgen sh scripts/rust_is_available.sh -v || true
+
           # 1. Generate resolved .config first (~5s)
           make "${MAKE_BASE_ARGS[@]}" CC="$REAL_CLANG" gki_defconfig
 
-          # 2. 30-second Pre-Flight Gate: catch config / QEMU / metadata issues BEFORE make Image!
+          # 2. 30-second Pre-Flight Gate: catch kernelversion / config / QEMU / metadata issues BEFORE make Image!
           echo "=== Running Pre-Flight Gate (${{ matrix.variant }}) ==="
+          DETECTED_KVER="$(make "${MAKE_BASE_ARGS[@]}" CC="$REAL_CLANG" -s kernelversion | tail -n 1 | tr -d '[:space:]')"
+          echo "    Detected kernelversion: ${DETECTED_KVER}"
+          if [[ "$KERNEL_BRANCH" == "android16-6.12-2026-03" && "$DETECTED_KVER" != "6.12.69" ]]; then
+            echo "[ERROR] Pre-Flight failed: expected kernelversion '6.12.69' for branch '${KERNEL_BRANCH}', got '${DETECTED_KVER}'!" >&2
+            exit 1
+          fi
           "$GITHUB_WORKSPACE/scripts/package_anykernel3.sh" --check-config "$COMMON_DIR/out"
           "$GITHUB_WORKSPACE/scripts/qemu_boot_test.sh" --preflight "$WORKDIR"
           for req_var in KMI_LABEL MICODE_COMMIT KSU_TAG; do
@@ -409,7 +466,7 @@ jobs:
         uses: actions/cache/save@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-afdo-${{ inputs.autofdo_enable }}-${{ matrix.variant }}-${{ github.run_id }}
+          key: ccache-nezha-v2-gendwarf-src-${{ inputs.source_mode }}-${{ inputs.kernel_branch }}-ksu-${{ inputs.ksu_enable }}-purenet-${{ inputs.pure_net_baseline }}-afdo-${{ inputs.autofdo_enable }}-${{ matrix.variant }}-${{ github.run_id }}
 
       - name: Layer 2 Anti-Brick Gate — QEMU ARM64 Boot Smoke Test (${{ matrix.variant }})
         env:
@@ -558,9 +615,9 @@ jobs:
           - **原始碼來源（Source Mode）**：\`${SOURCE_MODE:-${{ inputs.source_mode }}}\`
           - **基礎分支**：\`${{ inputs.kernel_branch }}\`（Linux \`${BASE_VER}\` / **${KMI_LABEL}**）+ 官方 \`MiCode nezha-w-oss\` 七倉元資料同步（\`Xiaomi_Kernel_OpenSource @ ${MICODE_COMMIT}\`）
           - **Root 模式**：${ROOT_DESC}
-          - **純淨網路基線（Pure Net Baseline）**：\`${PURE_NET_BASELINE:-true}\`（零源碼補丁、不覆寫 KCFLAGS，僅啟用原生 KMI-Safe \`cubic\`/\`bbr\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`cake\` + \`MGLRU\`）
+          - **純淨網路基線（Pure Net Baseline）**：\`${PURE_NET_BASELINE:-true}\`（僅套用小米 SM8850 必要 DRM 顯示修復 + 原生 \`LTO=none / GENDWARFKSYMS --stable\` + \`cubic\`/\`bbr\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`cake\` + \`MGLRU\` + 省電工作佇列）
           - **四層防死機保護網**：
-            1. **第 1 層**：Image 二進位/大小檢查 + 強制 \`STACKPROTECTOR_STRONG\` / \`KASAN_HW_TAGS\` / \`MODVERSIONS\` / \`ThinLTO\` / \`vmlinux.symvers\` KMI 閘門。
+            1. **第 1 層**：Image 二進位/大小檢查 + 強制 \`STACKPROTECTOR_STRONG\` / \`KASAN_HW_TAGS\` / \`LTO=none\` / \`GENDWARFKSYMS --stable\` / \`DWARF5\` / \`MODVERSIONS\`（\`RFKILL=m\`、\`ZRAM=m\`）+ \`vmlinux.symvers\`（\`vendor_data_pad\` ABI CRC）閘門。
             2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、原生 \`cubic/bbr/westwood\` 與零 Panic/Oops）。
             3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + 嚴格 \`boot\`-only（絕不碰觸 \`init_boot\`、刷機過程不自動寫入模組），刷前強制備份當前槽位 \`boot\` 至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`（保留最新 3 份，失敗即中止）。
             4. **第 4 層**：\`NezhaTuner v2.1.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動建立 \`disable\`）。
