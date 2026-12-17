@@ -8,7 +8,7 @@ set -euo pipefail
 #      and QEMU virt machine/ROM flags (-nic none) before spending time on `make Image`.
 #   2) scripts/qemu_boot_test.sh <kernel_image> <workdir> <log_output>
 #      Full ARM64 boot smoke test with /dev/console & /dev/null in initramfs,
-#      CRLF stripping, 120s timeout (TCG + MTE/KASAN), and strict panic/BBRv3 assertions.
+#      CRLF stripping, 120s timeout (TCG + MTE/KASAN), and native TCP + zero panic assertions.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../configs/sm8850_base.env
@@ -92,8 +92,6 @@ fi
 IMAGE="${1:?Usage: $0 <kernel_image> <workdir> <log_output>}"
 WORKDIR="${2:?Usage: $0 <kernel_image> <workdir> <log_output>}"
 LOG_OUT="${3:?Usage: $0 <kernel_image> <workdir> <log_output>}"
-BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
-PURE_NET_BASELINE="${PURE_NET_BASELINE:-true}"
 
 if [[ ! -f "$IMAGE" ]]; then
   echo "[ERROR] Kernel Image not found for QEMU test: $IMAGE" >&2
@@ -187,19 +185,12 @@ if ! grep -Fq 'NEZHA_QEMU_BOOT_OK' "$LOG_OUT"; then
   FAIL=1
 fi
 
-if [[ "$PURE_NET_BASELINE" != "true" && "$BBRV3_ENABLE" == "true" ]]; then
-  if ! grep -E '^TCP_CONG_AVAIL=.*\bbbr3\b' "$LOG_OUT"; then
-    echo "[ERROR] QEMU smoke test FAILED: bbr3 missing from tcp_available_congestion_control!" >&2
+for algo in cubic bbr westwood; do
+  if ! grep -E "^TCP_CONG_AVAIL=.*\b${algo}\b" "$LOG_OUT"; then
+    echo "[ERROR] QEMU smoke test FAILED: native TCP algorithm '${algo}' missing from tcp_available_congestion_control!" >&2
     FAIL=1
   fi
-else
-  for algo in cubic bbr westwood; do
-    if ! grep -E "^TCP_CONG_AVAIL=.*\b${algo}\b" "$LOG_OUT"; then
-      echo "[ERROR] QEMU smoke test FAILED: native TCP algorithm '${algo}' missing from tcp_available_congestion_control!" >&2
-      FAIL=1
-    fi
-  done
-fi
+done
 
 # Scope Panic/Oops/BUG/Call trace checks strictly before NEZHA_QEMU_SMOKE_END
 BOOT_PHASE_LOG="$(sed '/=== NEZHA_QEMU_SMOKE_END ===/q' "$LOG_OUT")"
