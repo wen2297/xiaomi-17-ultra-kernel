@@ -14,6 +14,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../configs/sm8850_base.env
 source "$REPO_ROOT/configs/sm8850_base.env"
 
+BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
+
 prepare_arm64_busybox() {
   local workdir="$1"
   local magisk_dir="$workdir/magisk_tools"
@@ -123,12 +125,12 @@ sudo mknod -m 666 "$INITRD_ROOT/dev/null" c 1 3
 
 cp -f "$ARM64_BUSYBOX" "$INITRD_ROOT/bin/busybox"
 chmod 0755 "$INITRD_ROOT/bin/busybox"
-for cmd in sh mount cat echo uname sleep; do
+for cmd in sh mount cat echo uname sleep sysctl; do
   ln -sf busybox "$INITRD_ROOT/bin/${cmd}"
 done
 
-cat > "$INITRD_ROOT/init" <<'EOF'
-#!/bin/busybox sh
+printf '#!/bin/busybox sh\nBBRV3_ENABLE="%s"\n' "$BBRV3_ENABLE" > "$INITRD_ROOT/init"
+cat >> "$INITRD_ROOT/init" <<'EOF'
 /bin/busybox mount -t proc proc /proc
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
@@ -140,6 +142,19 @@ cat > "$INITRD_ROOT/init" <<'EOF'
 /bin/busybox echo "TCP_CONG_CUR=$(/bin/busybox cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || /bin/busybox echo n/a)"
 /bin/busybox echo "LRU_GEN_ENABLED=$(/bin/busybox cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null || /bin/busybox echo n/a)"
 /bin/busybox echo "SECURITY_LSM=$(/bin/busybox cat /sys/kernel/security/lsm 2>/dev/null || /bin/busybox echo n/a)"
+if [ "$BBRV3_ENABLE" = "true" ]; then
+  if /bin/busybox sysctl -w net.ipv4.tcp_congestion_control=bbr3 >/dev/null 2>&1; then
+    /bin/busybox echo "BBR3_SWITCH_METHOD=sysctl"
+  else
+    /bin/busybox echo bbr3 > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true
+    /bin/busybox echo "BBR3_SWITCH_METHOD=procfs"
+  fi
+  /bin/busybox echo "TCP_CONG_BBR3_SWITCH=$(/bin/busybox cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || /bin/busybox echo n/a)"
+  if ! /bin/busybox sysctl -w net.ipv4.tcp_congestion_control=cubic >/dev/null 2>&1; then
+    /bin/busybox echo cubic > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true
+  fi
+  /bin/busybox echo "TCP_CONG_BBR3_RESTORE=$(/bin/busybox cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || /bin/busybox echo n/a)"
+fi
 /bin/busybox echo "NEZHA_QEMU_BOOT_OK"
 /bin/busybox echo "=== NEZHA_QEMU_SMOKE_END ==="
 
@@ -185,12 +200,37 @@ if ! grep -Fq 'NEZHA_QEMU_BOOT_OK' "$LOG_OUT"; then
   FAIL=1
 fi
 
+if ! grep -Fxq 'TCP_CONG_CUR=cubic' "$LOG_OUT"; then
+  echo "[ERROR] QEMU smoke test FAILED: boot default tcp_congestion_control is not 'cubic'!" >&2
+  FAIL=1
+fi
+
 for algo in cubic bbr westwood; do
-  if ! grep -E "^TCP_CONG_AVAIL=.*\b${algo}\b" "$LOG_OUT"; then
+  if ! grep -Eq "^TCP_CONG_AVAIL=.*\b${algo}\b" "$LOG_OUT"; then
     echo "[ERROR] QEMU smoke test FAILED: native TCP algorithm '${algo}' missing from tcp_available_congestion_control!" >&2
     FAIL=1
   fi
 done
+
+if [[ "$BBRV3_ENABLE" == "true" ]]; then
+  if ! grep -Eq '^TCP_CONG_AVAIL=.*\bbbr3\b' "$LOG_OUT"; then
+    echo "[ERROR] QEMU smoke test FAILED: BBRV3_ENABLE=true but 'bbr3' missing from tcp_available_congestion_control!" >&2
+    FAIL=1
+  fi
+  if ! grep -Fxq 'TCP_CONG_BBR3_SWITCH=bbr3' "$LOG_OUT"; then
+    echo "[ERROR] QEMU smoke test FAILED: failed switching tcp_congestion_control to 'bbr3'!" >&2
+    FAIL=1
+  fi
+  if ! grep -Fxq 'TCP_CONG_BBR3_RESTORE=cubic' "$LOG_OUT"; then
+    echo "[ERROR] QEMU smoke test FAILED: failed restoring tcp_congestion_control back to 'cubic'!" >&2
+    FAIL=1
+  fi
+else
+  if grep -Eq '^TCP_CONG_AVAIL=.*\bbbr3\b' "$LOG_OUT"; then
+    echo "[ERROR] QEMU smoke test FAILED: 'bbr3' unexpectedly present when BBRV3_ENABLE=false!" >&2
+    FAIL=1
+  fi
+fi
 
 # Scope Panic/Oops/BUG/Call trace checks strictly before NEZHA_QEMU_SMOKE_END
 BOOT_PHASE_LOG="$(sed '/=== NEZHA_QEMU_SMOKE_END ===/q' "$LOG_OUT")"

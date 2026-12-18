@@ -89,6 +89,16 @@
         : "CGNAT keepalive 240s、464XLAT MTU probing；僅作用於目前預設網卡，不動 IMS";
     }
 
+    const bbrAlgo = st.bbr_algo || "bbr";
+    const netDesc = document.getElementById("desc-net-rescue");
+    if (netDesc) {
+      netDesc.textContent = `日常 cubic+fq_codel、遊戲 ${bbrAlgo}+fq（已偵測核心支援 ${bbrAlgo}）；可手動切救援檔`;
+    }
+    const optCrowded = document.getElementById("opt-crowded");
+    if (optCrowded) {
+      optCrowded.textContent = `擁擠場域 (${bbrAlgo}+CAKE)`;
+    }
+
     const pstoreDetected = st.pstore_crash === "detected";
     setPill("st-pstore", !pstoreDetected, "pstore 正常", "⚠ 偵測到上次當機日誌");
 

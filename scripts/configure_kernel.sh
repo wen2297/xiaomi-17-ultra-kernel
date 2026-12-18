@@ -13,6 +13,7 @@ KCONFIG_TOOL="$COMMON_DIR/scripts/config"
 KERNEL_BRANCH="${KERNEL_BRANCH:-android16-6.12-2026-03}"
 KERNEL_SUFFIX="${KERNEL_SUFFIX:-android16-6-nezha}"
 ADIOS_ENABLE="${ADIOS_ENABLE:-false}"
+BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
 
 if [[ ! -f "$DEFCONFIG" ]]; then
   echo "[ERROR] gki_defconfig not found: $DEFCONFIG" >&2
@@ -51,7 +52,7 @@ kcfg() {
   "$KCONFIG_TOOL" --file "$DEFCONFIG" "$@"
 }
 
-echo "[+] Configuring minimal KMI-safe gki_defconfig (branch=${KERNEL_BRANCH}, KMI=${KMI_LABEL}, LOCALVERSION=-${CLEAN_SUFFIX}, ADIOS=${ADIOS_ENABLE})..."
+echo "[+] Configuring minimal KMI-safe gki_defconfig (branch=${KERNEL_BRANCH}, KMI=${KMI_LABEL}, LOCALVERSION=-${CLEAN_SUFFIX}, BBRV3=${BBRV3_ENABLE}, ADIOS=${ADIOS_ENABLE})..."
 
 # Core ABI / KMI red lines (Option 1: LTO_NONE + GENDWARFKSYMS + DWARF5 + RFKILL=m + ZRAM=m)
 # + minimal native network / MGLRU / power / tmpfs options for NezhaTuner v2.2.0
@@ -106,6 +107,20 @@ kcfg \
   --disable IP6_NF_TARGET_MASQUERADE \
   --disable SYSVIPC
 
+# Optional KMI-Safe BBRv3 (boot default remains strictly cubic + fq_codel)
+if [[ "$BBRV3_ENABLE" == "true" ]]; then
+  if [[ ! -f "$COMMON_DIR/net/ipv4/tcp_bbr3.c" ]] || \
+     ! grep -q '^config TCP_CONG_BBR3' "$COMMON_DIR/net/ipv4/Kconfig"; then
+    echo "[ERROR] BBRV3_ENABLE=true but net/ipv4/tcp_bbr3.c or config TCP_CONG_BBR3 is missing!" >&2
+    exit 1
+  fi
+  kcfg --enable TCP_CONG_BBR3
+  echo "[+] KMI-Safe BBRv3 (CONFIG_TCP_CONG_BBR3=y) enabled; boot default remains cubic."
+else
+  kcfg --disable TCP_CONG_BBR3
+  echo "[+] KMI-Safe BBRv3 disabled (BBRV3_ENABLE=${BBRV3_ENABLE})."
+fi
+
 # Optional ADIOS I/O scheduler (disabled by default for clean boot baseline)
 ADIOS_EFFECTIVE="false"
 if [[ "$ADIOS_ENABLE" == "true" ]] && \
@@ -126,4 +141,4 @@ if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "ADIOS_EFFECTIVE=${ADIOS_EFFECTIVE}" >> "$GITHUB_ENV"
 fi
 
-echo "[+] Minimal gki_defconfig configured cleanly (LTO_NONE + GENDWARFKSYMS, RFKILL=m, ZRAM=m, KSU=n, ADIOS=${ADIOS_EFFECTIVE})."
+echo "[+] Minimal gki_defconfig configured cleanly (LTO_NONE + GENDWARFKSYMS, RFKILL=m, ZRAM=m, KSU=n, BBRv3=${BBRV3_ENABLE}, ADIOS=${ADIOS_EFFECTIVE})."

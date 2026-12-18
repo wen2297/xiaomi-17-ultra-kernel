@@ -1,0 +1,27 @@
+diff --git a/net/ipv4/Kconfig b/net/ipv4/Kconfig
+--- a/net/ipv4/Kconfig
++++ b/net/ipv4/Kconfig
+@@ -664,6 +664,16 @@ config TCP_CONG_CDG
+ 	    delay gradients." In Networking 2011. Preprint:
+ 	    http://caia.swin.edu.au/cv/dahayes/content/networking2011-cdg-preprint.pdf
+ 
++config TCP_CONG_BBR3
++	tristate "BBRv3 TCP (KMI-safe)"
++	default n
++	help
++	  KMI-safe BBRv3 (Bottleneck Bandwidth and RTT v3) TCP congestion
++	  control registered as "bbr3". Implements loss/ECN-aware inflight_hi
++	  and inflight_lo dual bounds and 4-phase PROBE_BW without altering any
++	  GKI KMI core TCP structures. Recommended with the fq ("Fair Queue")
++	  qdisc.
++
+ config TCP_CONG_BBR
+ 	tristate "BBR TCP"
+ 	default n
+diff --git a/net/ipv4/Makefile b/net/ipv4/Makefile
+--- a/net/ipv4/Makefile
++++ b/net/ipv4/Makefile
+@@ -46,2 +46,3 @@
+ obj-$(CONFIG_INET_RAW_DIAG) += raw_diag.o
++obj-$(CONFIG_TCP_CONG_BBR3) += tcp_bbr3.o
+ obj-$(CONFIG_TCP_CONG_BBR) += tcp_bbr.o

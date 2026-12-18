@@ -16,6 +16,11 @@ on:
         required: true
         type: string
         default: 'android16-6-nezha'
+      bbrv3_enable:
+        description: '啟用 KMI-Safe BBRv3 (tcp_bbr3)，不改動核心網路結構體佈局，與原生 cubic/bbr/westwood 並存，預設維持 cubic'
+        required: true
+        type: boolean
+        default: true
       adios_enable:
         description: '啟用 ADIOS I/O 排程器（首次驗證開機建議保持關閉）'
         required: true
@@ -108,17 +113,17 @@ jobs:
 
       - name: Configure ccache
         run: |
-          echo "CCACHE_DIR=$HOME/.ccache-nezha-cctv18-v3-${{ inputs.kernel_branch }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$HOME/.ccache-nezha-cctv18-v4-${{ inputs.kernel_branch }}-bbrv3-${{ inputs.bbrv3_enable }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}" >> "$GITHUB_ENV"
           echo "CCACHE_MAXSIZE=1.8G" >> "$GITHUB_ENV"
 
       - name: Restore ccache
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-cctv18-v3-${{ inputs.kernel_branch }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}-${{ github.run_id }}
+          key: ccache-nezha-cctv18-v4-${{ inputs.kernel_branch }}-bbrv3-${{ inputs.bbrv3_enable }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}-${{ github.run_id }}
           restore-keys: |
-            ccache-nezha-cctv18-v3-${{ inputs.kernel_branch }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}-
-            ccache-nezha-cctv18-v3-${{ inputs.kernel_branch }}-
+            ccache-nezha-cctv18-v4-${{ inputs.kernel_branch }}-bbrv3-${{ inputs.bbrv3_enable }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}-
+            ccache-nezha-cctv18-v4-${{ inputs.kernel_branch }}-bbrv3-${{ inputs.bbrv3_enable }}-
 
       - name: Download cctv18 android16-6.12 GKI source & Clang 19 / Rust / build-tools
         run: |
@@ -207,6 +212,7 @@ jobs:
 
       - name: Apply minimal patches
         env:
+          BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
           LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
         run: |
           scripts/apply_patches.sh "$GITHUB_WORKSPACE/kernel_workspace/common"
@@ -215,6 +221,7 @@ jobs:
         env:
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
           KERNEL_SUFFIX: ${{ inputs.kernel_suffix }}
+          BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
         run: |
           scripts/configure_kernel.sh "$GITHUB_WORKSPACE/kernel_workspace/common"
@@ -224,6 +231,7 @@ jobs:
         env:
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
           KMI_LABEL: ${{ env.KMI_LABEL }}
+          BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
           ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}
           LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
@@ -339,9 +347,11 @@ jobs:
         uses: actions/cache/save@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-cctv18-v3-${{ inputs.kernel_branch }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}-${{ github.run_id }}
+          key: ccache-nezha-cctv18-v4-${{ inputs.kernel_branch }}-bbrv3-${{ inputs.bbrv3_enable }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}-${{ github.run_id }}
 
       - name: Layer 2 Anti-Brick Gate — QEMU ARM64 Boot Smoke Test
+        env:
+          BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/dist"
           scripts/qemu_boot_test.sh \
@@ -363,6 +373,7 @@ jobs:
         env:
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
           KMI_LABEL: ${{ env.KMI_LABEL }}
+          BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
           ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}
           LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
@@ -377,6 +388,7 @@ jobs:
           KMI_LABEL=${{ env.KMI_LABEL }}
           BASE_VER=${PACKAGED_BASE_VER}
           KERNEL_RELEASE=${PACKAGED_RELEASE}
+          BBRV3_ENABLE=${{ inputs.bbrv3_enable }}
           ADIOS_EFFECTIVE=${{ env.ADIOS_EFFECTIVE }}
           LZ4_ZSTD_ENABLE=${{ inputs.lz4_zstd_enable }}
           EOF
@@ -434,16 +446,16 @@ jobs:
           - **基礎來源**：\`cctv18/android_gki_kernel_common\`（\`${{ inputs.kernel_branch }}\` / \`${KERNEL_RELEASE}\` / **${KMI_LABEL}**）
           - **Root 模式**：**No-KSU (Pure Boot)** — 保留您裝置 \`init_boot\` 既有 Root（KernelSU LKM / Magisk / APatch），避免雙重鉤子衝突，專為 Horizon Kernel Flasher 設計。
           - **ABI / KMI 一致性**：嚴格保持原生 \`LTO=none\` + \`GENDWARFKSYMS --stable\` + \`DWARF5\` + \`RFKILL=m\` + \`ZRAM=m\`，使 100% 符號 CRC 與原廠 \`vendor_dlkm\` / \`system_dlkm\` 完全相符。
-          - **功能開關**：\`ADIOS=${ADIOS_EFFECTIVE:-false}\`、\`LZ4/ZSTD=${LZ4_ZSTD_ENABLE:-false}\` + 原生 \`cubic\`/\`bbr\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`cake\` + \`MGLRU\` + 小米 SM8850 必要 DRM 修復。
+          - **功能開關**：\`BBRv3=${BBRV3_ENABLE:-false}\`（零 ABI 變動 \`tcp_bbr3\`、預設維持 \`cubic\`）、\`ADIOS=${ADIOS_EFFECTIVE:-false}\`、\`LZ4/ZSTD=${LZ4_ZSTD_ENABLE:-false}\` + 原生 \`cubic\`/\`bbr\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`cake\` + \`MGLRU\` + 小米 SM8850 必要 DRM 修復。
           - **多層防死機驗證**：
             1. **第 1 層**：Image 二進位/大小檢查 + \`LTO_NONE\` / \`GENDWARFKSYMS --stable\` / \`MODVERSIONS\` / \`vmlinux.symvers\`（\`vendor_data_pad\` ABI CRC）驗證。
-            2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`cubic/bbr/westwood\` 與零 Panic/Oops）。
+            2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`cubic/bbr/westwood\`、啟用時驗證 \`bbr3\` 動態切換與零 Panic/Oops）。
             3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + 嚴格 \`boot\`-only（絕不碰觸 \`init_boot\`），刷前自動備份目標 \`boot\` 分區至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`。
             4. **第 4 層**：\`NezhaTuner v2.2.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動停用）。
 
           ### 安裝與使用方式
           - **刷入核心**：使用 Horizon Kernel Flasher 刷入 \`AnyKernel3-*.zip\`（或於電腦端以 \`magiskboot\` 將隨附的原始 \`Image\` 重打包進精簡 ROM 的原廠 \`boot.img\`）。
-          - **配套調教模組（完整保留暗色 WebUI）**：於 Root 管理器內獨立安裝 **\`NezhaTuner-SM8850-KSU.zip\`**，支援中華電信（弱訊號 \`westwood\` / 擁擠 \`cake+bbr\` / 遊戲 \`fq+bbr\`）、Wi-Fi 省電、300 Hz 觸控／濕手／防誤觸、TCL M10 \`mi_disp\` HBM/CABC/DC、大師變焦環全域映射與充電上限保護。
+          - **配套調教模組（完整保留暗色 WebUI）**：於 Root 管理器內獨立安裝 **\`NezhaTuner-SM8850-KSU.zip\`**，支援中華電信（弱訊號 \`westwood\` / 擁擠 \`cake+bbr3\`（無則退回 \`bbr\`）/ 遊戲 \`fq+bbr3\`）、Wi-Fi 省電、300 Hz 觸控／濕手／防誤觸、TCL M10 \`mi_disp\` HBM/CABC/DC、大師變焦環全域映射與充電上限保護。
 
           ### SHA256 校驗
           \`\`\`text

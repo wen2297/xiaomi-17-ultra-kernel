@@ -6,9 +6,10 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMMON_DIR="${1:?Usage: $0 <common_kernel_dir>}"
+BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
 LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-false}"
 
-echo "[+] Minimal Patch Flags: LZ4_ZSTD=${LZ4_ZSTD_ENABLE}"
+echo "[+] Minimal Patch Flags: BBRV3=${BBRV3_ENABLE}, LZ4_ZSTD=${LZ4_ZSTD_ENABLE}"
 
 apply_strict_patch() {
   local label="$1"
@@ -68,7 +69,17 @@ else
   echo "[+] DMV debug vendor hooks already present upstream, skipping."
 fi
 
-# 3. Optional cctv18 6.12 LZ4 1.10.0 (ARMv8 ASM) + ZSTD 1.5.7 patches
+# 3. Optional KMI-Safe BBRv3 (net/ipv4/tcp_bbr3.c + Kconfig/Makefile only; zero ABI edits)
+if [[ "$BBRV3_ENABLE" == "true" ]]; then
+  echo "[+] Installing KMI-Safe BBRv3 (net/ipv4/tcp_bbr3.c)..."
+  cp -f "$REPO_ROOT/patches/net/tcp_bbr3.c" net/ipv4/tcp_bbr3.c
+  apply_strict_patch "KMI-Safe BBRv3 Kconfig/Makefile registration" \
+    "$REPO_ROOT/patches/net/0001-tcp-bbrv3-kconfig-makefile.patch"
+else
+  echo "[+] KMI-Safe BBRv3 disabled (minimal boot-safe mode)."
+fi
+
+# 4. Optional cctv18 6.12 LZ4 1.10.0 (ARMv8 ASM) + ZSTD 1.5.7 patches
 if [[ "$LZ4_ZSTD_ENABLE" == "true" ]]; then
   apply_strict_patch "LZ4 1.10.0 + ARMv8 ASM upgrade" "$REPO_ROOT/patches/zram/001-lz4.patch"
   apply_strict_patch "ZSTD 1.5.7 upgrade" "$REPO_ROOT/patches/zram/002-zstd.patch"

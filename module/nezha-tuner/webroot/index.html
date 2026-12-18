@@ -75,12 +75,12 @@
       <div class="row">
         <div class="row-info">
           <div class="row-title">網路演算法覆寫</div>
-          <div class="row-desc">日常 CUBIC+fq_codel、遊戲 BBR+fq（依核心實際偵測）；可手動切救援檔</div>
+          <div class="row-desc" id="desc-net-rescue">日常 CUBIC+fq_codel、遊戲 BBR+fq（依核心實際偵測）；可手動切救援檔</div>
         </div>
         <select id="cfg-NET_RESCUE" class="select">
           <option value="auto">自動切換</option>
           <option value="weak_signal">弱訊號 (Westwood)</option>
-          <option value="crowded">擁擠場域 (BBR+CAKE)</option>
+          <option value="crowded" id="opt-crowded">擁擠場域 (BBR+CAKE)</option>
         </select>
       </div>
     </section>

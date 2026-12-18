@@ -15,6 +15,7 @@ KERNEL_BRANCH="${KERNEL_BRANCH:-android16-6.12-2026-03}"
 KMI_LABEL="${KMI_LABEL:-KMI6-HyperOS4}"
 ADIOS_ENABLE="${ADIOS_ENABLE:-false}"
 ADIOS_EFFECTIVE="${ADIOS_EFFECTIVE:-false}"
+BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
 LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-false}"
 
 VARIANT_TITLE="HyperOS (${KMI_LABEL})"
@@ -41,9 +42,11 @@ verify_dot_config() {
     CONFIG_TCP_CONG_CUBIC=y \
     CONFIG_TCP_CONG_BBR=y \
     CONFIG_TCP_CONG_WESTWOOD=y \
+    CONFIG_DEFAULT_CUBIC=y \
     CONFIG_NET_SCH_FQ=y \
     CONFIG_NET_SCH_FQ_CODEL=y \
     CONFIG_NET_SCH_CAKE=y \
+    CONFIG_DEFAULT_FQ_CODEL=y \
     CONFIG_LRU_GEN_ENABLED=y; do
     grep -Fxq "$cfg" "$dot_config" || { echo "[ERROR] Mandatory option $cfg missing in .config!" >&2; exit 1; }
   done
@@ -53,6 +56,16 @@ verify_dot_config() {
       echo "[ERROR] Mandatory 2026-03 GKI option CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX=1024 missing in .config!" >&2
       exit 1
     }
+  fi
+
+  if [[ "$BBRV3_ENABLE" == "true" ]]; then
+    grep -Fxq 'CONFIG_TCP_CONG_BBR3=y' "$dot_config" || { echo "[ERROR] CONFIG_TCP_CONG_BBR3=y missing when BBRV3_ENABLE=true!" >&2; exit 1; }
+    grep -Fxq 'CONFIG_DEFAULT_TCP_CONG="cubic"' "$dot_config" || { echo "[ERROR] CONFIG_DEFAULT_TCP_CONG=\"cubic\" missing when BBRV3_ENABLE=true!" >&2; exit 1; }
+  else
+    if grep -Fxq 'CONFIG_TCP_CONG_BBR3=y' "$dot_config"; then
+      echo "[ERROR] CONFIG_TCP_CONG_BBR3=y unexpectedly enabled when BBRV3_ENABLE=false!" >&2
+      exit 1
+    fi
   fi
 
   if [[ "$ADIOS_EFFECTIVE" == "true" ]]; then
@@ -73,6 +86,8 @@ verify_dot_config() {
     CONFIG_GENKSYMS=y \
     CONFIG_RFKILL=y \
     CONFIG_ZRAM=y \
+    CONFIG_DEFAULT_BBR=y \
+    CONFIG_DEFAULT_BBR3=y \
     CONFIG_TRIM_UNUSED_KSYMS=y \
     CONFIG_MODULE_SIG_FORCE=y \
     CONFIG_MODULE_SIG_PROTECT=y \
@@ -226,6 +241,8 @@ sed \
   "$REPO_ROOT/anykernel3/anykernel.sh" > "$AK3_DIR/anykernel.sh"
 
 BUILD_TIME="$(TZ='Asia/Taipei' date +'%Y-%m-%d %H:%M:%S %Z')"
+QEMU_ALGO_SUMMARY="cubic/bbr/westwood"
+[[ "$BBRV3_ENABLE" == "true" ]] && QEMU_ALGO_SUMMARY="cubic/bbr/bbr3/westwood (+ bbr3<->cubic sysctl verified)"
 
 cat > "$AK3_DIR/BUILD_INFO.txt" <<EOF
 Device: ${DEVICE_MODEL} (${DEVICE_CODENAME}) / ${SOC_PLATFORM}
@@ -238,10 +255,11 @@ ABI & Security Gates:
   - KMI Parity: LTO=none + GENDWARFKSYMS (--stable) + DWARF5 + Modversions (RFKILL=m, ZRAM=m)
   - KMI Symbol CRCs: module_layout=${MODULE_LAYOUT_CRC:-unknown}, vendor_data_pad=${VENDOR_DATA_PAD_CRC:-unknown}
   - StackProtector Strong + KASAN HW Tags: enabled
-  - QEMU ARM64 Boot Smoke Test: verified (NEZHA_QEMU_BOOT_OK + cubic/bbr/westwood)
+  - QEMU ARM64 Boot Smoke Test: verified (NEZHA_QEMU_BOOT_OK + ${QEMU_ALGO_SUMMARY})
   - AnyKernel3 Strictly Boot-Only (nezha locked, pre-flash boot backup, never touches init_boot): enabled
 Feature Flags:
   - Built-in KernelSU: false (No-KSU)
+  - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (zero struct ABI changes, default remains cubic)
   - Native Network + Memory: cubic (default), bbr, westwood + fq_codel (default), fq, cake + MGLRU + WQ_POWER_EFFICIENT_DEFAULT
   - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
   - LZ4 / ZSTD Patches: ${LZ4_ZSTD_ENABLE}
