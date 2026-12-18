@@ -1,0 +1,5 @@
+# Taiwan mobile payment / finance apps (network low-latency + keepalive ONLY;
+# never changes touch rate or pins CPU cores)
+com.jkos.app
+com.pxmart.pxpayplus
+com.linecorp.linepaytw.android

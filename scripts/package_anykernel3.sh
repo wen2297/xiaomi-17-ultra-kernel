@@ -245,7 +245,7 @@ Feature Flags:
   - Native Network + Memory: cubic (default), bbr, westwood + fq_codel (default), fq, cake + MGLRU + WQ_POWER_EFFICIENT_DEFAULT
   - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
   - LZ4 / ZSTD Patches: ${LZ4_ZSTD_ENABLE}
-  - Companion Module (install separately in KernelSU/APatch/Magisk Manager): NezhaTuner-SM8850-KSU.zip v2.1.0
+  - Companion Module (install separately in KernelSU/APatch/Magisk Manager): NezhaTuner-SM8850-KSU.zip v2.2.0
 Build Time: ${BUILD_TIME}
 EOF
 

@@ -101,7 +101,7 @@ jobs:
           rm -rf "$ECS_TMP"
           echo "CCACHE_BIN=${CCACHE_BIN}" >> "$GITHUB_ENV"
 
-      - name: Build Nezha SM8850 Adaptive Tuner v2.1.0 (FIFO Event-Driven + WebUI)
+      - name: Build Nezha SM8850 Adaptive Tuner v2.2.0 (FIFO Event-Driven + WebUI)
         run: |
           chmod +x scripts/*.sh
           scripts/build_tuner_module.sh "$GITHUB_WORKSPACE/dist"
@@ -409,7 +409,7 @@ jobs:
           name: nezha-dist
           path: release_dist
 
-      - name: Create GitHub Release (No-KSU Pure Boot + NezhaTuner v2.1.0)
+      - name: Create GitHub Release (No-KSU Pure Boot + NezhaTuner v2.2.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -426,7 +426,7 @@ jobs:
           cat SHA256SUMS
 
           TAG="nezha-${KMI_LABEL}-${BASE_VER}-noksu-$(date +'%Y%m%d-%H%M')"
-          RELEASE_TITLE="Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | No-KSU Minimal GKI + Tuner v2.1.0"
+          RELEASE_TITLE="Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | No-KSU Minimal GKI + Tuner v2.2.0"
 
           cat > RELEASE_NOTES.md <<EOF
           ## ${RELEASE_TITLE}
@@ -439,7 +439,7 @@ jobs:
             1. **第 1 層**：Image 二進位/大小檢查 + \`LTO_NONE\` / \`GENDWARFKSYMS --stable\` / \`MODVERSIONS\` / \`vmlinux.symvers\`（\`vendor_data_pad\` ABI CRC）驗證。
             2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`cubic/bbr/westwood\` 與零 Panic/Oops）。
             3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + 嚴格 \`boot\`-only（絕不碰觸 \`init_boot\`），刷前自動備份目標 \`boot\` 分區至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`。
-            4. **第 4 層**：\`NezhaTuner v2.1.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動停用）。
+            4. **第 4 層**：\`NezhaTuner v2.2.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動停用）。
 
           ### 安裝與使用方式
           - **刷入核心**：使用 Horizon Kernel Flasher 刷入 \`AnyKernel3-*.zip\`（或於電腦端以 \`magiskboot\` 將隨附的原始 \`Image\` 重打包進精簡 ROM 的原廠 \`boot.img\`）。

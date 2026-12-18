@@ -33,7 +33,7 @@ if [ -p "$FIFO_PATH" ]; then
 fi
 
 echo "=============================================="
-echo " Nezha SM8850 Adaptive Tuner v2.1.0"
+echo " Nezha SM8850 Adaptive Tuner v2.2.0"
 echo " 模式已切換為: $NEXT"
 echo " 說明: $LABEL"
 echo "=============================================="

@@ -3,7 +3,7 @@
   const STATUS_FILE = "/data/adb/nezha_tuner/status.log";
   const PID_FILE = "/data/adb/nezha_tuner/daemon.pid";
 
-  const CHECKBOX_KEYS = ["TOUCH_WET", "DISP_HBM", "DISP_CABC", "DISP_DC", "CHARGE_BYPASS"];
+  const CHECKBOX_KEYS = ["TOUCH_WET", "DISP_HBM", "DISP_CABC", "DISP_DC", "CHARGE_BYPASS", "CHT_TUNE", "TW_APP_OPT", "TW_DOZE_WHITELIST", "GAME_AUTO_BYPASS"];
   const SELECT_KEYS = ["MODE", "NET_RESCUE", "TOUCH_RATE", "TOUCH_EDGE", "FOCUS_RING_MODE", "CHARGE_LIMIT"];
 
   let toastTimer = null;
@@ -78,6 +78,17 @@
     const guardStr = st.boot_guard === "0" ? "正常(0/2)" : `計數(${st.boot_guard || "?"}/2)`;
     setText("st-ring-guard", `${st.focus_ring_state || "n/a"} · ${guardStr}`);
 
+    const iface = st.active_iface || "n/a";
+    const mobile = /^(rmnet|ccmni)/.test(iface);
+    setText("st-net", `${iface} · ${(st.net_algo || "--").replace(/\+/g, "+")} · KA:${st.cht_keepalive || "--"}s`);
+    setPill("tag-iface", iface !== "n/a", mobile ? `行動網路 ${iface}` : `Wi-Fi/其他 ${iface}`, "未偵測到網卡");
+    const chtDesc = document.getElementById("desc-cht");
+    if (chtDesc) {
+      chtDesc.textContent = st.cht_tune === "1"
+        ? `已啟用：keepalive ${st.cht_keepalive || "--"}s、MTU probing；僅作用於 ${iface}，不動 IMS`
+        : "CGNAT keepalive 240s、464XLAT MTU probing；僅作用於目前預設網卡，不動 IMS";
+    }
+
     const pstoreDetected = st.pstore_crash === "detected";
     setPill("st-pstore", !pstoreDetected, "pstore 正常", "⚠ 偵測到上次當機日誌");
 
@@ -94,16 +105,43 @@
     });
 
     const ringOk = st.focus_ring_state === "detected";
-    setPill("tag-ring", ringOk, "已偵測", "無變焦環硬體");
+    setPill("tag-ring", ringOk, "已偵測 " + (st.focus_ring_event && st.focus_ring_event !== "n/a" ? st.focus_ring_event.replace("/dev/input/", "") : ""), "無變焦環硬體");
     const ringSel = document.getElementById("cfg-FOCUS_RING_MODE");
     if (ringSel) ringSel.disabled = !ringOk;
 
     const chgOk = st.charge_control && st.charge_control !== "unsupported";
-    setPill("tag-charge", chgOk, st.charge_control || "已支援", "節點不支援");
+    const CHG_LABELS = {
+      mca_charge_enable: "MCA 真旁路 (charge_enable)",
+      mca_input_suspend: "MCA 真旁路 (input_suspend)",
+      input_suspend: "input_suspend",
+      charge_control_limit: "charge_control_limit",
+      charging_enabled: "charging_enabled"
+    };
+    setPill("tag-charge", chgOk, CHG_LABELS[st.charge_control] || st.charge_control || "已支援", "節點不支援");
+    window.__nezhaChgLabel = CHG_LABELS[st.charge_control] || "--";
+    const gab = document.getElementById("cfg-GAME_AUTO_BYPASS");
+    if (gab) gab.disabled = !chgOk;
     const chgLim = document.getElementById("cfg-CHARGE_LIMIT");
     const chgByp = document.getElementById("cfg-CHARGE_BYPASS");
     if (chgLim) chgLim.disabled = !chgOk;
     if (chgByp) chgByp.disabled = !chgOk;
+  }
+
+  function fmtCurrent(raw) {
+    const ua = parseInt(raw, 10);
+    if (isNaN(ua)) return "--";
+    const ma = Math.trunc(ua / 1000);
+    if (ma === 0) return "旁路直供 (0 mA)";
+    if (ma < 0) return `充電中 (+${Math.abs(ma)} mA)`;
+    return `放電中 (-${ma} mA)`;
+  }
+
+  async function loadCurrent() {
+    try {
+      const raw = (await ksuExec("cat /sys/class/power_supply/battery/current_now 2>/dev/null || true")).trim();
+      const el = document.getElementById("st-current");
+      if (el) el.textContent = `${fmtCurrent(raw)} · ${window.__nezhaChgLabel || "--"}`;
+    } catch (e) { /* ignore */ }
   }
 
   function renderConfig(cfg) {
@@ -125,6 +163,7 @@
       ]);
       renderStatus(parseKV(stRaw));
       renderConfig(parseKV(cfgRaw));
+      loadCurrent();
     } catch (e) {
       showToast("請於 KernelSU Manager WebUI 開啟");
     }
@@ -163,5 +202,6 @@
       showToast("狀態已更新");
     });
     loadAll();
+    setInterval(loadCurrent, 5000);
   });
 })();

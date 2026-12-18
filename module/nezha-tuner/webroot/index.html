@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>NezhaTuner v2.0 — Xiaomi 17 Ultra</title>
+  <title>NezhaTuner v2.2 — Xiaomi 17 Ultra</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <header class="topbar">
     <div>
-      <h1>NezhaTuner <span class="badge">v2.1</span></h1>
+      <h1>NezhaTuner <span class="badge">v2.2</span></h1>
       <p class="subtitle">Xiaomi 17 Ultra (nezha / SM8850) 事件驅動控制與實機體檢面板</p>
     </div>
     <button id="btn-refresh" class="icon-btn" title="重新整理狀態">↻ 刷新</button>
@@ -27,6 +27,14 @@
         <div class="metric">
           <span class="m-label">網路擁塞控制 / Wi-Fi 省電</span>
           <span id="st-tcp" class="m-value small">--</span>
+        </div>
+        <div class="metric">
+          <span class="m-label">作用網卡 / 實際演算法</span>
+          <span id="st-net" class="m-value small">--</span>
+        </div>
+        <div class="metric">
+          <span class="m-label">電池電流 / 供電模式</span>
+          <span id="st-current" class="m-value small">--</span>
         </div>
         <div class="metric">
           <span class="m-label">目前檔位 / 核心鎖定</span>
@@ -67,13 +75,48 @@
       <div class="row">
         <div class="row-info">
           <div class="row-title">網路演算法覆寫</div>
-          <div class="row-desc">日常 CUBIC+fq_codel、遊戲 BBRv3+fq；可手動切救援檔</div>
+          <div class="row-desc">日常 CUBIC+fq_codel、遊戲 BBR+fq（依核心實際偵測）；可手動切救援檔</div>
         </div>
         <select id="cfg-NET_RESCUE" class="select">
           <option value="auto">自動切換</option>
           <option value="weak_signal">弱訊號 (Westwood)</option>
-          <option value="crowded">擁擠場域 (BBRv3+CAKE)</option>
+          <option value="crowded">擁擠場域 (BBR+CAKE)</option>
         </select>
+      </div>
+    </section>
+
+    <!-- 中華電信 4G/5G 與台灣 App 優化 -->
+    <section class="card">
+      <div class="card-title">台灣網路與 App 優化 <span id="tag-iface" class="pill">探測中</span></div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">中華電信 4G/5G 優化</div>
+          <div class="row-desc" id="desc-cht">CGNAT keepalive 240s、464XLAT MTU probing；僅作用於目前預設網卡，不動 IMS</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="cfg-CHT_TUNE" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">台灣常用 App 優化</div>
+          <div class="row-desc">LINE/蝦皮/外送/交通等前景保留記憶體 (MGLRU 2000ms)；金融 App 僅網路低延遲</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="cfg-TW_APP_OPT" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">LINE Doze 白名單</div>
+          <div class="row-desc">開機 60 秒看門狗通過後加入 deviceidle 白名單，推播不延遲</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="cfg-TW_DOZE_WHITELIST" />
+          <span class="slider"></span>
+        </label>
       </div>
     </section>
 
@@ -180,10 +223,20 @@
       <div class="row" id="row-charge-bypass">
         <div class="row-info">
           <div class="row-title">旁路供電（遊戲直供）</div>
-          <div class="row-desc">暫停電池充電電流以減少邊充邊玩發熱</div>
+          <div class="row-desc">暫停電池充電電流 (小米 Surge MCA 真旁路 0 mA)，減少邊充邊玩發熱</div>
         </div>
         <label class="switch">
           <input type="checkbox" id="cfg-CHARGE_BYPASS" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row" id="row-game-bypass">
+        <div class="row-info">
+          <div class="row-title">遊戲插線自動旁路供電</div>
+          <div class="row-desc">前景為遊戲（如全明星街球派對）且插線時自動旁路；離開遊戲或拔線自動恢復充電</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="cfg-GAME_AUTO_BYPASS" />
           <span class="slider"></span>
         </label>
       </div>

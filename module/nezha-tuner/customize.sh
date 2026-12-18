@@ -6,12 +6,12 @@ CFG_DIR="/data/adb/nezha_tuner"
 mkdir -p "$CFG_DIR"
 
 ui_print "=============================================="
-ui_print " Nezha SM8850 Adaptive Tuner v2.1.0"
+ui_print " Nezha SM8850 Adaptive Tuner v2.2.0"
 ui_print " 事件驅動架構 + nezha-w-oss 硬體校準 + WebUI"
-ui_print " BBRv3/RFS + 300Hz 觸控 + mi_disp + 熔斷看門狗"
+ui_print " 中華電信 4G/5G 優化 + 台灣 App + MCA 旁路 + 熔斷看門狗"
 ui_print "=============================================="
 
-for list in games.list games_heavy.list videos.list tw_apps.list; do
+for list in games.list games_heavy.list videos.list tw_apps.list tw_finance.list; do
     [ -f "$MODPATH/$list" ] || continue
     if [ ! -f "$CFG_DIR/$list" ]; then
         cp -f "$MODPATH/$list" "$CFG_DIR/$list"
@@ -44,9 +44,20 @@ DISP_DC=0
 FOCUS_RING_MODE=off
 CHARGE_LIMIT=0
 CHARGE_BYPASS=0
+CHT_TUNE=1
+TW_APP_OPT=1
+TW_DOZE_WHITELIST=1
+GAME_AUTO_BYPASS=0
 EOF
     ui_print "- 已初始化統一設定檔: $CFG_DIR/config.env"
 fi
+
+# Upgrade path: append new v2.2.0 keys to an existing config.env
+for kv in CHT_TUNE=1 TW_APP_OPT=1 TW_DOZE_WHITELIST=1 GAME_AUTO_BYPASS=0; do
+    if ! grep -q "^${kv%%=*}=" "$CFG_DIR/config.env" 2>/dev/null; then
+        printf '%s\n' "$kv" >> "$CFG_DIR/config.env"
+    fi
+done
 
 # Reset boot_guard cleanly on fresh install/upgrade
 printf '0\n' > "$CFG_DIR/boot_guard"

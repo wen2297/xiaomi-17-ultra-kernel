@@ -1,5 +1,7 @@
 #!/system/bin/sh
-# Nezha SM8850 Adaptive Tuner Daemon v2.1.0 (FIFO Event-Driven Route B+)
+# Nezha SM8850 Adaptive Tuner Daemon v2.2.0 (FIFO Event-Driven Route B+)
+# v2.2.0: CHT 4G/5G CGNAT/464XLAT tuning (active-iface-only tc), Taiwan app profiles,
+#         focus_ring_bridge input mapper, Xiaomi Surge MCA voter bypass/charge limit
 # - Zero-fork shell built-in reads + app-switch deduplication (skip redundant daily/status writes)
 # - Named pipe (events.fifo) + exec 3<> avoids subshell variable loss & SIGUSR1 races
 # - Fixes screen-off charge limit auto-resume on "Not charging" / LAST_CHARGE_SUSPENDED=1
@@ -14,6 +16,7 @@ GAMES_FILE="$CFG_DIR/games.list"
 HEAVY_GAMES_FILE="$CFG_DIR/games_heavy.list"
 VIDEOS_FILE="$CFG_DIR/videos.list"
 TW_APPS_FILE="$CFG_DIR/tw_apps.list"
+TW_FIN_FILE="$CFG_DIR/tw_finance.list"
 STATUS_FILE="$CFG_DIR/status.log"
 GUARD_FILE="$CFG_DIR/boot_guard"
 PID_FILE="$CFG_DIR/daemon.pid"
@@ -28,6 +31,7 @@ printf '%s\n' "$$" > "$PID_FILE"
 [ -f "$HEAVY_GAMES_FILE" ] || cp -f "$MODDIR/games_heavy.list" "$HEAVY_GAMES_FILE" 2>/dev/null
 [ -f "$VIDEOS_FILE" ] || cp -f "$MODDIR/videos.list" "$VIDEOS_FILE" 2>/dev/null
 [ -f "$TW_APPS_FILE" ] || cp -f "$MODDIR/tw_apps.list" "$TW_APPS_FILE" 2>/dev/null
+[ -f "$TW_FIN_FILE" ] || cp -f "$MODDIR/tw_finance.list" "$TW_FIN_FILE" 2>/dev/null
 
 # Safe sysfs/procfs writer: chmod 644 only when file exists and is not writable
 w() {
@@ -70,12 +74,27 @@ else
     ROM_TYPE="aosp"
 fi
 
-# Detect BBRv3 availability (fallback to native bbr)
-if grep -qw 'bbr3' /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+# Congestion-control availability helper (reads tcp_available_congestion_control)
+cong_avail() {
+    read_line /proc/sys/net/ipv4/tcp_available_congestion_control
+    case " $_rl_out " in
+        *" $1 "*) return 0 ;;
+    esac
+    return 1
+}
+
+# Detect the best low-latency algo actually compiled in: bbr3 -> bbr -> cubic
+if cong_avail bbr3; then
     BBR_ALGO="bbr3"
-else
+elif cong_avail bbr; then
     BBR_ALGO="bbr"
+else
+    BBR_ALGO="cubic"
 fi
+DAILY_ALGO="cubic"
+cong_avail cubic || DAILY_ALGO="$BBR_ALGO"
+WEAK_ALGO="westwood"
+cong_avail westwood || WEAK_ALGO="$DAILY_ALGO"
 
 # Dynamically probe SM8850 UFS 4.1 controller path (soc/ vs soc@0/)
 UFS_DIR=""
@@ -117,8 +136,32 @@ for d in /sys/class/mi_display/disp-DSI-0 /sys/class/mi_display/disp-DSI-1; do
     fi
 done
 
-# Safe probe: Leica focus_ring_bridge driver/node
+# Safe probe: Leica focus_ring_bridge (real device: input "maxic, focus_ring_bridge",
+# sysfs /sys/devices/platform/soc/soc:xiaomi_focus_ring/input/input*, EV=5 relative wheel)
 FOCUS_RING_NODE=""
+FOCUS_RING_EVENT=""
+ring_in=0
+if [ -r /proc/bus/input/devices ]; then
+    while IFS= read -r _l; do
+        case "$_l" in
+            N:*focus_ring_bridge*) ring_in=1 ;;
+            H:\ Handlers=*)
+                if [ "$ring_in" = "1" ]; then
+                    for tok in ${_l#H: Handlers=}; do
+                        case "$tok" in event*) FOCUS_RING_EVENT="/dev/input/$tok" ;; esac
+                    done
+                    ring_in=0
+                fi
+                ;;
+            "") ring_in=0 ;;
+        esac
+    done < /proc/bus/input/devices
+fi
+if [ -z "$FOCUS_RING_EVENT" ]; then
+    for ev in /sys/devices/platform/soc/soc:xiaomi_focus_ring/input/input*/event*; do
+        [ -e "$ev" ] && FOCUS_RING_EVENT="/dev/input/${ev##*/}" && break
+    done
+fi
 for fr in \
     /sys/class/focus_ring/mode \
     /sys/devices/virtual/focus_ring/focus_ring_bridge/mode \
@@ -129,7 +172,7 @@ for fr in \
         break
     fi
 done
-if [ -n "$FOCUS_RING_NODE" ]; then
+if [ -n "$FOCUS_RING_NODE" ] || [ -n "$FOCUS_RING_EVENT" ]; then
     FOCUS_RING_STATE="detected"
 elif grep -qw 'focus_ring_bridge' /proc/modules 2>/dev/null; then
     FOCUS_RING_STATE="module_loaded"
@@ -137,19 +180,38 @@ else
     FOCUS_RING_STATE="unsupported"
 fi
 
-# Safe probe: battery input_suspend / charge control node
+# Safe probe: charge control. Priority: Xiaomi Surge MCA voter nodes -> legacy nodes.
+# MCA blacklist (NEVER read/write/chmod): shipmode_count_reset ovpgate fsw cc_toggle pps_ptf
+MCA_DIR="/sys/class/xm_power/charger/charge_interface"
 CHARGE_NODE=""
 CHARGE_NODE_TYPE="none"
-for cn in \
-    /sys/class/qcom-battery/input_suspend \
-    /sys/class/power_supply/battery/input_suspend \
-    /sys/class/power_supply/usb/input_suspend; do
-    if [ -e "$cn" ]; then
-        CHARGE_NODE="$cn"
-        CHARGE_NODE_TYPE="input_suspend"
-        break
+CCL_MAX=""
+if [ -e "$MCA_DIR/charge_enable" ]; then
+    CHARGE_NODE="$MCA_DIR/charge_enable"
+    CHARGE_NODE_TYPE="mca_charge_enable"
+elif [ -e "$MCA_DIR/input_suspend" ]; then
+    CHARGE_NODE="$MCA_DIR/input_suspend"
+    CHARGE_NODE_TYPE="mca_input_suspend"
+else
+    for cn in \
+        /sys/class/qcom-battery/input_suspend \
+        /sys/class/power_supply/battery/input_suspend \
+        /sys/class/power_supply/usb/input_suspend; do
+        if [ -e "$cn" ]; then
+            CHARGE_NODE="$cn"
+            CHARGE_NODE_TYPE="input_suspend"
+            break
+        fi
+    done
+fi
+if [ -z "$CHARGE_NODE" ] && [ -e /sys/class/power_supply/battery/charge_control_limit ]; then
+    read_line /sys/class/power_supply/battery/charge_control_limit_max
+    CCL_MAX="$_rl_out"
+    if [ -n "$CCL_MAX" ]; then
+        CHARGE_NODE="/sys/class/power_supply/battery/charge_control_limit"
+        CHARGE_NODE_TYPE="charge_control_limit"
     fi
-done
+fi
 if [ -z "$CHARGE_NODE" ] && [ -e /sys/class/power_supply/battery/charging_enabled ]; then
     CHARGE_NODE="/sys/class/power_supply/battery/charging_enabled"
     CHARGE_NODE_TYPE="charging_enabled"
@@ -179,6 +241,38 @@ get_batt_status() {
     else
         printf 'Unknown'
     fi
+}
+
+# Battery current in mA (current_now is uA; 0 = bypass direct supply)
+get_batt_current_ma() {
+    read_line /sys/class/power_supply/battery/current_now
+    case "$_rl_out" in
+        ""|-|*[!0-9-]*) printf '0' ;;
+        *)              printf '%s' "$((_rl_out / 1000))" ;;
+    esac
+}
+
+is_plugged() {
+    read_line /sys/class/power_supply/usb/online
+    [ "$_rl_out" = "1" ] && return 0
+    read_line /sys/class/power_supply/wireless/online
+    [ "$_rl_out" = "1" ]
+}
+
+# Active default-route interface only (never iterate rmnet_data*: protects VoLTE/VoWiFi IMS)
+get_active_iface() {
+    _ai=""
+    _out="$(ip route get 1.1.1.1 2>/dev/null)"
+    [ -n "$_out" ] || _out="$(ip route show default 2>/dev/null)"
+    _prev=""
+    for tok in $_out; do
+        if [ "$_prev" = "dev" ]; then
+            _ai="$tok"
+            break
+        fi
+        _prev="$tok"
+    done
+    printf '%s' "$_ai"
 }
 
 get_io_sched() {
@@ -220,6 +314,10 @@ load_config() {
     FOCUS_RING_MODE="off"
     CHARGE_LIMIT="0"
     CHARGE_BYPASS="0"
+    CHT_TUNE="1"
+    TW_APP_OPT="1"
+    TW_DOZE_WHITELIST="1"
+    GAME_AUTO_BYPASS="0"
 
     if [ -f "$CFG_FILE" ]; then
         while IFS='=' read -r k v; do
@@ -236,6 +334,10 @@ load_config() {
                 FOCUS_RING_MODE) FOCUS_RING_MODE="$v" ;;
                 CHARGE_LIMIT)    CHARGE_LIMIT="$v" ;;
                 CHARGE_BYPASS)   CHARGE_BYPASS="$v" ;;
+                CHT_TUNE)        CHT_TUNE="$v" ;;
+                TW_APP_OPT)      TW_APP_OPT="$v" ;;
+                TW_DOZE_WHITELIST) TW_DOZE_WHITELIST="$v" ;;
+                GAME_AUTO_BYPASS) GAME_AUTO_BYPASS="$v" ;;
             esac
         done < "$CFG_FILE"
     fi
@@ -259,14 +361,17 @@ apply_adios_tuning() {
     LAST_ADIOS_SIG="$sig"
 }
 
-# Delta-cached network stack: only re-apply tc qdisc when qdisc or cong actually changes
+# Delta-cached network stack: tc qdisc is replaced ONLY on the active default-route interface
 LAST_QDISC=""
 LAST_CONG=""
+LAST_NET_IFACE=""
+ACTIVE_IFACE=""
 apply_net_stack() {
     qdisc="$1"
     cong="$2"
+    ACTIVE_IFACE="$(get_active_iface)"
 
-    if [ "$qdisc" = "$LAST_QDISC" ] && [ "$cong" = "$LAST_CONG" ]; then
+    if [ "$qdisc" = "$LAST_QDISC" ] && [ "$cong" = "$LAST_CONG" ] && [ "$ACTIVE_IFACE" = "$LAST_NET_IFACE" ]; then
         return 0
     fi
 
@@ -276,10 +381,6 @@ apply_net_stack() {
 
     for devpath in /sys/class/net/wlan* /sys/class/net/rmnet_data*; do
         [ -d "$devpath" ] || continue
-        iface="${devpath##*/}"
-        read_line "$devpath/operstate"
-        state="$_rl_out"
-
         qcnt=0
         for rps in "$devpath"/queues/rx-*/rps_cpus; do
             [ -e "$rps" ] && qcnt=$((qcnt + 1))
@@ -292,16 +393,44 @@ apply_net_stack() {
             w "$qdir/rps_cpus" 3f
             w "$qdir/rps_flow_cnt" "$flow_cnt"
         done
-
-        if [ "$state" = "up" ] || [ "$state" = "unknown" ]; then
-            if command -v tc >/dev/null 2>&1; then
-                tc qdisc replace dev "$iface" root "$qdisc" >/dev/null 2>&1 || true
-            fi
-        fi
     done
+
+    if [ -n "$ACTIVE_IFACE" ] && command -v tc >/dev/null 2>&1; then
+        tc qdisc replace dev "$ACTIVE_IFACE" root "$qdisc" >/dev/null 2>&1 || true
+    fi
 
     LAST_QDISC="$qdisc"
     LAST_CONG="$cong"
+    LAST_NET_IFACE="$ACTIVE_IFACE"
+}
+
+# CHT (Chunghwa Telecom) CGNAT / 464XLAT keepalive & MTU baseline (toggle: CHT_TUNE)
+ORIG_KA_TIME="7200"
+ORIG_KA_INTVL="75"
+ORIG_KA_PROBES="9"
+LAST_CHT_SIG=""
+apply_cht_sysctls() {
+    sig="$CHT_TUNE"
+    [ "$sig" = "$LAST_CHT_SIG" ] && return 0
+    if [ "$CHT_TUNE" = "1" ]; then
+        w /proc/sys/net/ipv4/tcp_keepalive_time 240
+        w /proc/sys/net/ipv4/tcp_keepalive_intvl 30
+        w /proc/sys/net/ipv4/tcp_keepalive_probes 4
+        w /proc/sys/net/ipv4/tcp_mtu_probing 1
+    else
+        w /proc/sys/net/ipv4/tcp_keepalive_time "$ORIG_KA_TIME"
+        w /proc/sys/net/ipv4/tcp_keepalive_intvl "$ORIG_KA_INTVL"
+        w /proc/sys/net/ipv4/tcp_keepalive_probes "$ORIG_KA_PROBES"
+    fi
+    LAST_CHT_SIG="$sig"
+}
+
+# Mobile (rmnet*) anti-jitter params, applied after restore_stock_core_and_tcp in daily profile
+is_mobile_iface() {
+    case "$ACTIVE_IFACE" in
+        rmnet*|ccmni*) return 0 ;;
+    esac
+    return 1
 }
 
 # Delta-cached Wi-Fi power-save toggle across active wlan* interfaces
@@ -399,11 +528,58 @@ apply_display_controls() {
     fi
 }
 
+# Focus-ring input mapper (getevent on the resolved /dev/input/eventX); released in camera
+RING_PID=""
+ring_mapper() {
+    rdev="$1"
+    rmode="$2"
+    getevent -q "$rdev" 2>/dev/null | while read -r f1 f2 f3 f4; do
+        case "$f1" in
+            /dev/*:) rtype="$f2"; rval="$f4" ;;
+            *)       rtype="$f1"; rval="$f3" ;;
+        esac
+        [ "$rtype" = "0002" ] || continue
+        case "$rval" in
+            00000001) dir=1 ;;
+            ffffffff) dir=-1 ;;
+            *) continue ;;
+        esac
+        case "$rmode" in
+            volume)
+                if [ "$dir" = "1" ]; then input keyevent 24; else input keyevent 25; fi
+                ;;
+            scroll)
+                if [ "$dir" = "1" ]; then
+                    input swipe 540 1100 540 1400 60
+                else
+                    input swipe 540 1400 540 1100 60
+                fi
+                ;;
+            brightness)
+                cur="$(settings get system screen_brightness 2>/dev/null)"
+                case "$cur" in ""|*[!0-9]*) continue ;; esac
+                cur=$((cur + dir * 12))
+                [ "$cur" -lt 1 ] && cur=1
+                [ "$cur" -gt 255 ] && cur=255
+                settings put system screen_brightness "$cur" >/dev/null 2>&1
+                ;;
+        esac
+    done
+}
+
+stop_ring_mapper() {
+    if [ -n "$RING_PID" ]; then
+        kill "$RING_PID" 2>/dev/null || true
+        RING_PID=""
+    fi
+    [ -n "$FOCUS_RING_EVENT" ] && pkill -f "getevent -q $FOCUS_RING_EVENT" 2>/dev/null || true
+}
+
 # Delta-cached Leica focus_ring_bridge control (auto-restore native zoom in MiuiCamera)
 LAST_FOCUS_RING="native"
 apply_focus_ring_control() {
     fg="$1"
-    [ -n "$FOCUS_RING_NODE" ] || return 0
+    [ -n "$FOCUS_RING_NODE" ] || [ -n "$FOCUS_RING_EVENT" ] || return 0
 
     want_ring="native"
     case "$fg" in
@@ -418,43 +594,115 @@ apply_focus_ring_control() {
             ;;
     esac
 
+    if [ "$SCREEN_ON" = "0" ]; then
+        want_ring="native"
+    fi
+
     if [ "$want_ring" != "$LAST_FOCUS_RING" ]; then
-        w "$FOCUS_RING_NODE" "$want_ring"
+        [ -n "$FOCUS_RING_NODE" ] && w "$FOCUS_RING_NODE" "$want_ring"
+        if [ -n "$FOCUS_RING_EVENT" ]; then
+            stop_ring_mapper
+            if [ "$want_ring" != "native" ] && command -v getevent >/dev/null 2>&1; then
+                ring_mapper "$FOCUS_RING_EVENT" "$want_ring" >/dev/null 2>&1 &
+                RING_PID=$!
+            fi
+        fi
         LAST_FOCUS_RING="$want_ring"
     fi
 }
 
-# Delta-cached battery charge limit & bypass control (never writes 0 if never engaged)
+# Xiaomi Surge MCA voter write: string "nezha all <0|1>", never chmod, blacklist nodes untouched
+mca_write() {
+    [ -w "$CHARGE_NODE" ] && printf 'nezha all %s' "$1" > "$CHARGE_NODE" 2>/dev/null
+    return 0
+}
+
+# charge_write <1=suspend|0=resume>
+charge_write() {
+    cw="$1"
+    case "$CHARGE_NODE_TYPE" in
+        mca_charge_enable)
+            if [ "$cw" = "1" ]; then mca_write 0; else mca_write 1; fi
+            ;;
+        mca_input_suspend)
+            mca_write "$cw"
+            ;;
+        input_suspend)
+            w "$CHARGE_NODE" "$cw"
+            ;;
+        charge_control_limit)
+            if [ "$cw" = "1" ]; then w "$CHARGE_NODE" "$CCL_MAX"; else w "$CHARGE_NODE" 0; fi
+            ;;
+        charging_enabled)
+            if [ "$cw" = "1" ]; then w "$CHARGE_NODE" 0; else w "$CHARGE_NODE" 1; fi
+            ;;
+    esac
+}
+
+# Delta-cached battery charge limit / bypass / game auto-bypass (never writes 0 if never engaged)
 LAST_CHARGE_SUSPENDED="0"
+LIMIT_HOLD="0"
 apply_charge_control() {
     [ -n "$CHARGE_NODE" ] || return 0
-    cap="$(get_batt_cap)"
-    want_suspend="0"
 
-    if [ "$CHARGE_BYPASS" = "1" ]; then
-        want_suspend="1"
-    elif [ "$CHARGE_LIMIT" -ge 50 ] 2>/dev/null && [ "$CHARGE_LIMIT" -le 95 ] 2>/dev/null; then
+    # Unplug watchdog: release voter immediately
+    if ! is_plugged; then
+        LIMIT_HOLD="0"
+        if [ "$LAST_CHARGE_SUSPENDED" = "1" ]; then
+            charge_write 0
+            LAST_CHARGE_SUSPENDED="0"
+        fi
+        return 0
+    fi
+
+    cap="$(get_batt_cap)"
+    if [ "$CHARGE_LIMIT" -ge 50 ] 2>/dev/null && [ "$CHARGE_LIMIT" -le 95 ] 2>/dev/null; then
         resume_thresh=$((CHARGE_LIMIT - 3))
         if [ "$cap" -ge "$CHARGE_LIMIT" ]; then
-            want_suspend="1"
+            LIMIT_HOLD="1"
         elif [ "$cap" -le "$resume_thresh" ]; then
-            want_suspend="0"
-        else
-            want_suspend="$LAST_CHARGE_SUSPENDED"
+            LIMIT_HOLD="0"
         fi
+    else
+        LIMIT_HOLD="0"
+    fi
+
+    want_suspend="0"
+    [ "$CHARGE_BYPASS" = "1" ] && want_suspend="1"
+    [ "$LIMIT_HOLD" = "1" ] && want_suspend="1"
+    if [ "$GAME_AUTO_BYPASS" = "1" ] && [ "$SCREEN_ON" = "1" ]; then
+        case "$CURRENT_PROFILE" in
+            game_heavy|game_light) want_suspend="1" ;;
+        esac
     fi
 
     if [ "$want_suspend" != "$LAST_CHARGE_SUSPENDED" ]; then
-        if [ "$CHARGE_NODE_TYPE" = "input_suspend" ]; then
-            w "$CHARGE_NODE" "$want_suspend"
-        elif [ "$CHARGE_NODE_TYPE" = "charging_enabled" ]; then
-            if [ "$want_suspend" = "1" ]; then
-                w "$CHARGE_NODE" "0"
-            else
-                w "$CHARGE_NODE" "1"
-            fi
-        fi
+        charge_write "$want_suspend"
         LAST_CHARGE_SUSPENDED="$want_suspend"
+    fi
+}
+
+# Always hand charging back to the stock voter (daemon stop / module disable)
+charge_release() {
+    [ -n "$CHARGE_NODE" ] || return 0
+    charge_write 0
+    LAST_CHARGE_SUSPENDED="0"
+}
+
+# LINE Doze whitelist (after 60s boot watchdog has cleared boot_guard)
+DOZE_ADDED="0"
+apply_doze_whitelist() {
+    read_line "$GUARD_FILE"
+    [ "${_rl_out:-0}" = "0" ] || return 0
+    if [ "$TW_DOZE_WHITELIST" = "1" ] && [ "$TW_APP_OPT" = "1" ]; then
+        [ "$DOZE_ADDED" = "1" ] && return 0
+        if pm list packages jp.naver.line.android 2>/dev/null | grep -q 'jp.naver.line.android'; then
+            dumpsys deviceidle whitelist +jp.naver.line.android >/dev/null 2>&1 || true
+            DOZE_ADDED="1"
+        fi
+    elif [ "$DOZE_ADDED" = "1" ]; then
+        dumpsys deviceidle whitelist -jp.naver.line.android >/dev/null 2>&1 || true
+        DOZE_ADDED="0"
     fi
 }
 
@@ -474,6 +722,12 @@ apply_common_baseline() {
     case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_NOTSENT_LOWAT="$_rl_out" ;; esac
     read_line /proc/sys/net/ipv4/tcp_limit_output_bytes
     case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_LIMIT_OUT="$_rl_out" ;; esac
+    read_line /proc/sys/net/ipv4/tcp_keepalive_time
+    case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_KA_TIME="$_rl_out" ;; esac
+    read_line /proc/sys/net/ipv4/tcp_keepalive_intvl
+    case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_KA_INTVL="$_rl_out" ;; esac
+    read_line /proc/sys/net/ipv4/tcp_keepalive_probes
+    case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_KA_PROBES="$_rl_out" ;; esac
 
     # Smart cpuidle governor: upgrade generic "menu" -> "teo", strictly preserve "qcom-lpm"
     read_line /sys/devices/system/cpu/cpuidle/current_governor
@@ -525,7 +779,7 @@ apply_common_baseline() {
     w /proc/sys/net/ipv4/tcp_timestamps 1
     w /proc/sys/net/ipv4/tcp_window_scaling 1
     w /proc/sys/net/ipv4/tcp_slow_start_after_idle 0
-    w /proc/sys/net/ipv4/tcp_keepalive_time 600
+    w /proc/sys/net/ipv4/tcp_ecn 2
     w /proc/sys/net/ipv4/tcp_fin_timeout 15
     w /proc/sys/net/ipv4/tcp_tw_reuse 1
     w /proc/sys/net/core/rmem_max 4194304
@@ -550,7 +804,7 @@ apply_sleep_profile() {
     apply_adios_tuning 20000000 2000000
     w_uclamp background cpu.uclamp.max 15
     w_uclamp system-background cpu.uclamp.max 15
-    apply_net_stack fq_codel cubic
+    apply_net_stack fq_codel "$DAILY_ALGO"
     set_wifi_powersave on
     apply_touch_controls daily
 }
@@ -570,12 +824,23 @@ apply_daily_profile() {
     w_uclamp system-background cpu.uclamp.max 30
 
     case "$net_override" in
-        weak_signal) apply_net_stack fq_codel westwood ;;
+        weak_signal) apply_net_stack fq_codel "$WEAK_ALGO" ;;
         crowded)     apply_net_stack cake "$BBR_ALGO" ;;
-        *)           apply_net_stack fq_codel cubic ;;
+        *)           apply_net_stack fq_codel "$DAILY_ALGO" ;;
     esac
+    apply_cht_sysctls
     w /proc/sys/net/ipv4/tcp_ecn 2
     w /proc/sys/net/ipv4/tcp_autocorking 1
+    w /proc/sys/net/ipv4/tcp_low_latency 0
+    if [ "$CHT_TUNE" = "1" ] && is_mobile_iface; then
+        # CHT mobile anti-jitter: smaller send backlog, no cork delay
+        w /proc/sys/net/ipv4/tcp_notsent_lowat 65536
+        w /proc/sys/net/ipv4/tcp_autocorking 0
+    fi
+    # Taiwan app foreground: keep apps resident longer (finance apps: network only)
+    if [ "$TW_FLAG" = "app" ] && [ "$TW_APP_OPT" = "1" ]; then
+        w /sys/kernel/mm/lru_gen/min_ttl_ms 2000
+    fi
     set_wifi_powersave on
     apply_touch_controls daily
 }
@@ -610,10 +875,12 @@ apply_game_profile() {
     fi
 
     case "$net_override" in
-        weak_signal) apply_net_stack fq_codel westwood ;;
+        weak_signal) apply_net_stack fq_codel "$WEAK_ALGO" ;;
         crowded)     apply_net_stack cake "$BBR_ALGO" ;;
         *)           apply_net_stack fq "$BBR_ALGO" ;;
     esac
+    apply_cht_sysctls
+    w /proc/sys/net/ipv4/tcp_low_latency 1
     w /proc/sys/net/ipv4/tcp_ecn 0
     w /proc/sys/net/ipv4/tcp_autocorking 0
     w /proc/sys/net/ipv4/tcp_notsent_lowat 16384
@@ -641,6 +908,8 @@ write_status() {
     CUR_IDLE="${_rl_out:-n/a}"
     read_line /sys/kernel/mm/lru_gen/min_ttl_ms
     CUR_MGLRU="${_rl_out:-n/a}"
+    read_line /proc/sys/net/ipv4/tcp_keepalive_time
+    CUR_KA="${_rl_out:-n/a}"
 
     CUR_H8="n/a"
     if [ -n "$UFS_DIR" ]; then
@@ -668,7 +937,7 @@ write_status() {
 
     {
         echo "updated=$NOW"
-        echo "version=2.1.0"
+        echo "version=2.2.0"
         echo "rom_type=$ROM_TYPE"
         echo "config_mode=$MODE"
         echo "active_profile=$CURRENT_PROFILE"
@@ -698,12 +967,23 @@ write_status() {
         echo "charge_control=$( [ -n "$CHARGE_NODE" ] && echo "$CHARGE_NODE_TYPE" || echo unsupported )"
         echo "charge_suspended=$LAST_CHARGE_SUSPENDED"
         echo "pstore_crash=$PSTORE_CRASH"
+        echo "active_iface=${ACTIVE_IFACE:-n/a}"
+        echo "net_algo=${CUR_TCP}+${CUR_QDISC}"
+        echo "cht_tune=$CHT_TUNE"
+        echo "cht_keepalive=${CUR_KA:-n/a}"
+        echo "tw_app_opt=$TW_APP_OPT"
+        echo "tw_flag=${TW_FLAG:-none}"
+        echo "tw_doze=$DOZE_ADDED"
+        echo "game_auto_bypass=$GAME_AUTO_BYPASS"
+        echo "focus_ring_event=${FOCUS_RING_EVENT:-n/a}"
+        echo "batt_current_ma=$(get_batt_current_ma)"
         echo "boot_guard=$GUARD_VAL"
     } > "$STATUS_FILE"
 }
 
 LAST_APPLIED_PROFILE=""
 LAST_APPLIED_NET_OV=""
+TW_FLAG="none"
 
 reconcile_state() {
     force_apply="${1:-0}"
@@ -712,10 +992,12 @@ reconcile_state() {
     if [ "$SCREEN_ON" = "0" ]; then
         if [ "$LAST_APPLIED_PROFILE" != "sleep" ] || [ "$force_apply" = "1" ]; then
             temp_deci="$(get_batt_temp_deci)"
-            apply_charge_control
-            apply_display_controls "$temp_deci"
             CURRENT_PROFILE="sleep"
             CURRENT_REASON="screen_off"
+            TW_FLAG="none"
+            apply_charge_control
+            apply_display_controls "$temp_deci"
+            apply_focus_ring_control "$CURRENT_FG"
             THERMAL_STATE="sleep"
             apply_sleep_profile
             LAST_APPLIED_PROFILE="sleep"
@@ -726,6 +1008,7 @@ reconcile_state() {
     fi
 
     net_ov="$NET_RESCUE"
+    tw_flag="none"
     case "$MODE" in
         weak_signal|crowded)
             net_ov="$MODE"
@@ -761,6 +1044,11 @@ reconcile_state() {
             elif pkg_in_list "$CURRENT_FG" "$TW_APPS_FILE"; then
                 target="daily"
                 reason="tw_app:${CURRENT_FG}"
+                tw_flag="app"
+            elif pkg_in_list "$CURRENT_FG" "$TW_FIN_FILE"; then
+                target="daily"
+                reason="tw_finance:${CURRENT_FG}"
+                tw_flag="fin"
             else
                 target="daily"
                 reason="app:${CURRENT_FG:-idle}"
@@ -771,18 +1059,20 @@ reconcile_state() {
     # App-switch deduplication: when profile, net override & config are unchanged,
     # only update focus_ring_bridge and skip redundant sysfs/status.log writes!
     if [ "$force_apply" != "1" ] && [ "$CFG_CHANGED" = "0" ] && \
-       [ "$target" = "$LAST_APPLIED_PROFILE" ] && [ "$net_ov" = "$LAST_APPLIED_NET_OV" ]; then
+       [ "$target" = "$LAST_APPLIED_PROFILE" ] && [ "$net_ov" = "$LAST_APPLIED_NET_OV" ] && \
+       [ "$tw_flag" = "$TW_FLAG" ]; then
         apply_focus_ring_control "$CURRENT_FG"
         return 0
     fi
 
     temp_deci="$(get_batt_temp_deci)"
+    CURRENT_PROFILE="$target"
+    CURRENT_REASON="$reason"
+    TW_FLAG="$tw_flag"
     apply_charge_control
     apply_display_controls "$temp_deci"
     apply_focus_ring_control "$CURRENT_FG"
-
-    CURRENT_PROFILE="$target"
-    CURRENT_REASON="$reason"
+    apply_doze_whitelist
     case "$target" in
         game_heavy) apply_game_profile heavy "$temp_deci" "$net_ov" ;;
         game_light) apply_game_profile light "$temp_deci" "$net_ov" ;;
@@ -797,30 +1087,26 @@ reconcile_state() {
 }
 
 # Lightweight TICK handler (45s):
-# - Screen-off: zero wakeup when Discharging & not suspended; always run charge control on
-#   Charging / Full / "Not charging" / LAST_CHARGE_SUSPENDED=1 so auto-resume works reliably!
+# - Screen-off: zero wakeup when unplugged & not suspended; when plugged OR suspended always run
+#   charge control (status may be "Not charging" or "Charging" at 0 mA) so auto-resume works!
 handle_tick() {
     if [ "$SCREEN_ON" = "0" ]; then
-        bstat="$(get_batt_status)"
-        if [ "$bstat" = "Discharging" ] && [ "$LAST_CHARGE_SUSPENDED" = "0" ]; then
+        if [ "$LAST_CHARGE_SUSPENDED" = "0" ] && ! is_plugged; then
             return 0
         fi
-        case "$bstat" in
-            Charging|Full|"Not charging")
-                prev_chg="$LAST_CHARGE_SUSPENDED"
-                apply_charge_control
-                [ "$LAST_CHARGE_SUSPENDED" != "$prev_chg" ] && write_status
-                ;;
-            *)
-                if [ "$LAST_CHARGE_SUSPENDED" = "1" ]; then
-                    prev_chg="$LAST_CHARGE_SUSPENDED"
-                    apply_charge_control
-                    [ "$LAST_CHARGE_SUSPENDED" != "$prev_chg" ] && write_status
-                fi
-                ;;
-        esac
+        prev_chg="$LAST_CHARGE_SUSPENDED"
+        apply_charge_control
+        [ "$LAST_CHARGE_SUSPENDED" != "$prev_chg" ] && write_status
         return 0
     fi
+
+    # Network switch (Wi-Fi <-> CHT mobile): re-apply profile on the new active iface
+    new_iface="$(get_active_iface)"
+    if [ "$new_iface" != "$LAST_NET_IFACE" ]; then
+        reconcile_state 1
+        return 0
+    fi
+    apply_doze_whitelist
 
     temp_deci="$(get_batt_temp_deci)"
     prev_hbm="$LAST_DISP_HBM"
@@ -865,6 +1151,8 @@ LOGCAT_WRITER_PID=""
 TICK_WRITER_PID=""
 
 cleanup() {
+    stop_ring_mapper
+    charge_release
     [ -n "$LOGCAT_WRITER_PID" ] && kill "$LOGCAT_WRITER_PID" 2>/dev/null || true
     [ -n "$TICK_WRITER_PID" ] && kill "$TICK_WRITER_PID" 2>/dev/null || true
     rm -f "$CHILD_PIDS_FILE" "$FIFO_PATH"
@@ -880,7 +1168,9 @@ TOUCH_OWNER="nezha_touchctl"
 HBM_THROTTLED="0"
 CFG_CHANGED="1"
 
+load_config 1
 apply_common_baseline
+charge_release
 reconcile_state 1
 
 # Producer 1: auto-reconnecting logcat events writer -> FIFO

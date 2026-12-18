@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build static ARM64 nezha_touchctl binary and package NezhaTuner-SM8850-KSU.zip (v2.1.0 + WebUI)
+# Build static ARM64 nezha_touchctl binary and package NezhaTuner-SM8850-KSU.zip (v2.2.0 + WebUI)
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="${1:?Usage: $0 <dist_dir>}"
@@ -40,6 +40,7 @@ cp -f "$MOD_SRC/module.prop" \
       "$MOD_SRC/games_heavy.list" \
       "$MOD_SRC/videos.list" \
       "$MOD_SRC/tw_apps.list" \
+      "$MOD_SRC/tw_finance.list" \
       "$STAGE_DIR/"
 
 if [[ -d "$MOD_SRC/webroot" ]]; then
@@ -60,5 +61,5 @@ popd >/dev/null
 unzip -t "$OUT_ZIP" >/dev/null
 rm -rf "$STAGE_DIR"
 
-echo "[+] Built Official KernelSU v2.1.0 companion module (with WebUI): $OUT_ZIP"
+echo "[+] Built NezhaTuner v2.2.0 companion module (with WebUI): $OUT_ZIP"
 ls -lh "$OUT_ZIP"

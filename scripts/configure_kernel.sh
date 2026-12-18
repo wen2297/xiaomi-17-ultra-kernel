@@ -4,7 +4,7 @@ set -euo pipefail
 # Minimal KMI-Safe GKI defconfig configurator for Xiaomi 17 Ultra (nezha / SM8850)
 # Uses cctv18/android_gki_kernel_common + Option 1 (LTO_NONE + GENDWARFKSYMS --stable + DWARF5)
 # so all symbol CRCs match stock vendor_dlkm / system_dlkm on HyperOS 4 (6.12.69) and HyperOS 3 (6.12.23).
-# Zero built-in KernelSU, RFKILL=m, ZRAM=m, native network algorithms + MGLRU for NezhaTuner v2.1.0.
+# Zero built-in KernelSU, RFKILL=m, ZRAM=m, native network algorithms + MGLRU for NezhaTuner v2.2.0.
 
 COMMON_DIR="${1:?Usage: $0 <common_kernel_dir>}"
 DEFCONFIG="$COMMON_DIR/arch/arm64/configs/gki_defconfig"
@@ -54,7 +54,7 @@ kcfg() {
 echo "[+] Configuring minimal KMI-safe gki_defconfig (branch=${KERNEL_BRANCH}, KMI=${KMI_LABEL}, LOCALVERSION=-${CLEAN_SUFFIX}, ADIOS=${ADIOS_ENABLE})..."
 
 # Core ABI / KMI red lines (Option 1: LTO_NONE + GENDWARFKSYMS + DWARF5 + RFKILL=m + ZRAM=m)
-# + minimal native network / MGLRU / power / tmpfs options for NezhaTuner v2.1.0
+# + minimal native network / MGLRU / power / tmpfs options for NezhaTuner v2.2.0
 # + explicit disable of KSU and unintended cctv18 extras
 kcfg \
   --set-str LOCALVERSION "-${CLEAN_SUFFIX}" \

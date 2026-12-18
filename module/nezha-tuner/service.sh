@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Nezha SM8850 Adaptive Tuner v2.1.0 — Service Launcher + Layer 4 Bootloop Watchdog
+# Nezha SM8850 Adaptive Tuner v2.2.0 — Service Launcher + Layer 4 Bootloop Watchdog
 MODDIR="${0%/*}"
 CFG_DIR="/data/adb/nezha_tuner"
 GUARD_FILE="$CFG_DIR/boot_guard"
@@ -44,7 +44,7 @@ if [ -f "$PID_FILE" ]; then
     rm -f "$PID_FILE"
 fi
 
-# Start FIFO event-driven NezhaTuner v2.1.0 daemon
+# Start FIFO event-driven NezhaTuner v2.2.0 daemon
 nohup /system/bin/sh "$MODDIR/nezha-tunerd.sh" >/dev/null 2>&1 &
 
 # Background 60-second stability confirmation clears boot_guard counter
