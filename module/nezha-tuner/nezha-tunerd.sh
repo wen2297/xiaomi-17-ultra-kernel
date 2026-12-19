@@ -734,6 +734,9 @@ apply_common_baseline() {
     read_line /proc/sys/net/ipv4/tcp_keepalive_probes
     case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_KA_PROBES="$_rl_out" ;; esac
 
+    read_line /proc/sys/vm/vfs_cache_pressure
+    case "$_rl_out" in ""|*[!0-9]*) ORIG_VFS_CACHE_PRESSURE="100" ;; *) ORIG_VFS_CACHE_PRESSURE="$_rl_out" ;; esac
+
     # Smart cpuidle governor: upgrade generic "menu" -> "teo", strictly preserve "qcom-lpm"
     read_line /sys/devices/system/cpu/cpuidle/current_governor
     if [ "$_rl_out" = "menu" ] && grep -qw 'teo' /sys/devices/system/cpu/cpuidle/available_governors 2>/dev/null; then
@@ -761,6 +764,7 @@ apply_common_baseline() {
         [ -d "$blk/queue" ] || continue
         w "$blk/queue/iostats" 0
         w "$blk/queue/add_random" 0
+        w "$blk/queue/rq_affinity" 2
     done
 
     w /proc/sys/net/core/rmem_default 524288
@@ -791,6 +795,18 @@ apply_common_baseline() {
     w /proc/sys/net/core/wmem_max 2097152
 }
 
+ORIG_VFS_CACHE_PRESSURE="100"
+LAST_READ_AHEAD=""
+apply_read_ahead() {
+    ra_kb="$1"
+    [ "$ra_kb" = "$LAST_READ_AHEAD" ] && return 0
+    for blk in /sys/block/sd* /sys/block/dm-*; do
+        [ -d "$blk/queue" ] || continue
+        w "$blk/queue/read_ahead_kb" "$ra_kb"
+    done
+    LAST_READ_AHEAD="$ra_kb"
+}
+
 restore_stock_core_and_tcp() {
     w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus "$ORIG_CPU0_MIN"
     w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus "$ORIG_CPU6_MIN"
@@ -798,11 +814,13 @@ restore_stock_core_and_tcp() {
     w /proc/sys/net/ipv4/tcp_limit_output_bytes "$ORIG_LIMIT_OUT"
 }
 
-# Screen-off deep sleep profile: aggressive 1.5ms UFS hibern8 + batched VM writeback
+# Screen-off deep sleep profile: aggressive 1.5ms UFS hibern8 + batched VM writeback + 64KB read-ahead
 apply_sleep_profile() {
     restore_stock_core_and_tcp
     w /sys/module/workqueue/parameters/power_efficient Y
     [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 1500
+    apply_read_ahead 64
+    w /proc/sys/vm/vfs_cache_pressure "$ORIG_VFS_CACHE_PRESSURE"
     w /proc/sys/vm/stat_interval 60
     w /proc/sys/vm/dirty_writeback_centisecs 6000
     w /proc/sys/vm/dirty_expire_centisecs 3000
@@ -820,6 +838,8 @@ apply_daily_profile() {
     restore_stock_core_and_tcp
     w /sys/module/workqueue/parameters/power_efficient Y
     [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 5000
+    apply_read_ahead 128
+    w /proc/sys/vm/vfs_cache_pressure "$ORIG_VFS_CACHE_PRESSURE"
     w /proc/sys/vm/stat_interval 30
     w /proc/sys/vm/dirty_writeback_centisecs 1500
     w /proc/sys/vm/dirty_expire_centisecs 3000
@@ -850,13 +870,14 @@ apply_daily_profile() {
     apply_touch_controls daily
 }
 
-# Game profile: core tiering + >41.5C thermal step-down + ADIOS 8ms/1ms + Wi-Fi zero-sleep
+# Game profile: core tiering + >41.5C thermal step-down + fast asset loading (512KB RA / VFS 60 / h8 50ms) + ADIOS 8ms/1ms + Wi-Fi zero-sleep
 apply_game_profile() {
     game_tier="$1"
     temp_deci="$2"
     net_override="$3"
 
-    [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 20000
+    apply_read_ahead 512
+    w /proc/sys/vm/vfs_cache_pressure 60
     w /proc/sys/vm/stat_interval 15
     w /proc/sys/vm/dirty_writeback_centisecs 1500
     w /proc/sys/vm/dirty_expire_centisecs 3000
@@ -866,14 +887,17 @@ apply_game_profile() {
     w_uclamp system-background cpu.uclamp.max 20
 
     if [ "$temp_deci" -ge 415 ]; then
+        [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 20000
         w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 4
         w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 0
         THERMAL_STATE="step_down"
     elif [ "$game_tier" = "heavy" ]; then
+        [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 50000
         w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 6
         w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 2
         THERMAL_STATE="heavy_full"
     else
+        [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 50000
         w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 4
         w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 1
         THERMAL_STATE="light_capped"
@@ -1123,10 +1147,12 @@ handle_tick() {
 
     if [ "$CURRENT_PROFILE" = "game_heavy" ] || [ "$CURRENT_PROFILE" = "game_light" ]; then
         if [ "$temp_deci" -ge 415 ] && [ "$THERMAL_STATE" != "step_down" ]; then
+            [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 20000
             w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 4
             w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 0
             THERMAL_STATE="step_down"
         elif [ "$temp_deci" -lt 400 ] && [ "$THERMAL_STATE" = "step_down" ]; then
+            [ -n "$UFS_DIR" ] && w "$UFS_DIR/auto_hibern8" 50000
             if [ "$CURRENT_PROFILE" = "game_heavy" ]; then
                 w /sys/devices/system/cpu/cpu0/core_ctl/min_cpus 6
                 w /sys/devices/system/cpu/cpu6/core_ctl/min_cpus 2
@@ -1158,6 +1184,8 @@ TICK_WRITER_PID=""
 cleanup() {
     stop_ring_mapper
     charge_release
+    apply_read_ahead 128
+    w /proc/sys/vm/vfs_cache_pressure "$ORIG_VFS_CACHE_PRESSURE"
     [ -n "$LOGCAT_WRITER_PID" ] && kill "$LOGCAT_WRITER_PID" 2>/dev/null || true
     [ -n "$TICK_WRITER_PID" ] && kill "$TICK_WRITER_PID" 2>/dev/null || true
     rm -f "$CHILD_PIDS_FILE" "$FIFO_PATH"
