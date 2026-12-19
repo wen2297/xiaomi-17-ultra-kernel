@@ -38,13 +38,18 @@ verify_dot_config() {
     CONFIG_RFKILL=m \
     CONFIG_ZRAM=m \
     CONFIG_STACKPROTECTOR_STRONG=y \
+    CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y \
     CONFIG_KASAN_HW_TAGS=y \
+    CONFIG_KFENCE=y \
+    CONFIG_SOFTLOCKUP_DETECTOR=y \
+    CONFIG_CPU_IDLE_GOV_TEO=y \
     CONFIG_TCP_CONG_CUBIC=y \
     CONFIG_TCP_CONG_BBR=y \
     CONFIG_TCP_CONG_WESTWOOD=y \
     CONFIG_DEFAULT_CUBIC=y \
     CONFIG_NET_SCH_FQ=y \
     CONFIG_NET_SCH_FQ_CODEL=y \
+    CONFIG_NET_SCH_FQ_PIE=y \
     CONFIG_NET_SCH_CAKE=y \
     CONFIG_DEFAULT_FQ_CODEL=y \
     CONFIG_LRU_GEN_ENABLED=y; do
@@ -86,6 +91,8 @@ verify_dot_config() {
     CONFIG_GENKSYMS=y \
     CONFIG_RFKILL=y \
     CONFIG_ZRAM=y \
+    CONFIG_WQ_WATCHDOG=y \
+    CONFIG_PID_IN_CONTEXTIDR=y \
     CONFIG_DEFAULT_BBR=y \
     CONFIG_DEFAULT_BBR3=y \
     CONFIG_TRIM_UNUSED_KSYMS=y \
@@ -259,8 +266,9 @@ ABI & Security Gates:
   - AnyKernel3 Strictly Boot-Only (nezha locked, pre-flash boot backup, never touches init_boot): enabled
 Feature Flags:
   - Built-in KernelSU: false (No-KSU)
-  - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (zero struct ABI changes, default remains cubic)
-  - Native Network + Memory: cubic (default), bbr, westwood + fq_codel (default), fq, cake + MGLRU + WQ_POWER_EFFICIENT_DEFAULT
+  - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (zero struct ABI changes, runtime params in /sys/module/tcp_bbr3/parameters/, default remains cubic)
+  - Native Network + Memory: cubic (default), bbr, westwood + fq_codel (default), fq, fq_pie, cake + MGLRU + WQ_POWER_EFFICIENT_DEFAULT
+  - KMI-Safe Tuning: CC_OPTIMIZE_FOR_PERFORMANCE (-O2), CPU_IDLE_GOV_TEO, WQ_WATCHDOG=n, PID_IN_CONTEXTIDR=n
   - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
   - LZ4 / ZSTD Patches: ${LZ4_ZSTD_ENABLE}
   - Companion Module (install separately in KernelSU/APatch/Magisk Manager): NezhaTuner-SM8850-KSU.zip v2.2.0

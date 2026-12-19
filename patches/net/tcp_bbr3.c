@@ -91,12 +91,45 @@ struct bbr3 {
 	u16	bw_probe_up_cnt;	/* packets delivered per inflight_hi incr */
 };
 
-/* BBRv3 tuned constants (per IETF draft-ietf-ccwg-bbr / Google BBRv3) */
-static const u32 bbr3_min_rtt_win_sec = 10;
-static const u32 bbr3_probe_rtt_mode_ms = 200;
-static const u32 bbr3_probe_rtt_win_ms = 5000;
+/* Runtime-tunable BBRv3 parameters (/sys/module/tcp_bbr3/parameters/) */
+static unsigned int bbr3_min_rtt_win_sec = 10;
+module_param(bbr3_min_rtt_win_sec, uint, 0644);
+MODULE_PARM_DESC(bbr3_min_rtt_win_sec, "min_rtt filter window in seconds (default 10)");
+
+static unsigned int bbr3_probe_rtt_mode_ms = 200;
+module_param(bbr3_probe_rtt_mode_ms, uint, 0644);
+MODULE_PARM_DESC(bbr3_probe_rtt_mode_ms, "duration of PROBE_RTT mode in ms (default 200)");
+
+static unsigned int bbr3_probe_rtt_win_ms = 5000;
+module_param(bbr3_probe_rtt_win_ms, uint, 0644);
+MODULE_PARM_DESC(bbr3_probe_rtt_win_ms, "probe_rtt min window in ms (default 5000)");
+
+static int bbr3_pacing_margin_percent = 1;
+module_param(bbr3_pacing_margin_percent, int, 0644);
+MODULE_PARM_DESC(bbr3_pacing_margin_percent, "pacing rate margin percent, 0-50 (default 1)");
+
+static unsigned int bbr3_beta = BBR3_UNIT * 7 / 10;
+module_param(bbr3_beta, uint, 0644);
+MODULE_PARM_DESC(bbr3_beta, "loss multiplicative decrease factor in 1/256 units (default 179)");
+
+static unsigned int bbr3_ecn_beta = BBR3_UNIT * 85 / 100;
+module_param(bbr3_ecn_beta, uint, 0644);
+MODULE_PARM_DESC(bbr3_ecn_beta, "ECN CE multiplicative decrease factor in 1/256 units (default 217)");
+
+static unsigned int bbr3_loss_thresh = BBR3_UNIT * 2 / 100;
+module_param(bbr3_loss_thresh, uint, 0644);
+MODULE_PARM_DESC(bbr3_loss_thresh, "loss ratio threshold in 1/256 units (default 5)");
+
+static unsigned int bbr3_ecn_thresh = BBR3_UNIT / 2;
+module_param(bbr3_ecn_thresh, uint, 0644);
+MODULE_PARM_DESC(bbr3_ecn_thresh, "ECN CE ratio threshold in 1/256 units (default 128)");
+
+static unsigned int bbr3_inflight_headroom = BBR3_UNIT * 15 / 100;
+module_param(bbr3_inflight_headroom, uint, 0644);
+MODULE_PARM_DESC(bbr3_inflight_headroom, "inflight_hi headroom in 1/256 units (default 38)");
+
+/* Fixed BBRv3 constants (per IETF draft-ietf-ccwg-bbr / Google BBRv3) */
 static const u32 bbr3_cwnd_min_target = 4;
-static const int bbr3_pacing_margin_percent = 1;
 static const u32 bbr3_min_tso_rate = 1200000;
 
 /* Startup gain = 2.77x (~710/256), Drain gain = 0.35x (~90/256) */
@@ -113,12 +146,6 @@ static const int bbr3_probe_bw_gain[] = {
 	BBR3_UNIT,		/* BBR3_BW_PROBE_REFILL */
 };
 
-/* Loss, ECN & headroom parameters */
-static const u32 bbr3_beta = BBR3_UNIT * 7 / 10;
-static const u32 bbr3_ecn_beta = BBR3_UNIT * 85 / 100;
-static const u32 bbr3_loss_thresh = BBR3_UNIT * 2 / 100;
-static const u32 bbr3_ecn_thresh = BBR3_UNIT / 2;
-static const u32 bbr3_inflight_headroom = BBR3_UNIT * 15 / 100;
 static const u32 bbr3_full_bw_thresh = BBR3_UNIT * 5 / 4;
 static const u32 bbr3_full_bw_cnt = 3;
 static const u32 bbr3_extra_acked_win_rtts = 5;
@@ -151,12 +178,12 @@ static u32 bbr3_extra_acked(const struct sock *sk)
 static u64 bbr3_rate_bytes_per_sec(struct sock *sk, u64 rate, int gain)
 {
 	unsigned int mss = tcp_sk(sk)->mss_cache;
+	int margin = clamp(READ_ONCE(bbr3_pacing_margin_percent), 0, 50);
 
 	rate *= mss;
-	rate *= gain;
-	rate >>= BBR3_SCALE;
-	rate *= USEC_PER_SEC / 100 * (100 - bbr3_pacing_margin_percent);
-	rate >>= BW_SCALE;
+	rate = mul_u64_u32_shr(rate, (u32)gain, BBR3_SCALE);
+	rate = mul_u64_u32_shr(rate, (u32)(USEC_PER_SEC / 100 * (100 - margin)),
+			       BW_SCALE);
 	rate = max(rate, 1ULL);
 	return rate;
 }
@@ -267,7 +294,7 @@ static u32 bbr3_inflight_with_headroom(const struct sock *sk)
 	if (bbr->inflight_hi == BBR3_INFINITE_U32)
 		return BBR3_INFINITE_U32;
 
-	headroom_fraction = bbr3_inflight_headroom;
+	headroom_fraction = min_t(u32, READ_ONCE(bbr3_inflight_headroom), BBR3_UNIT / 2);
 	headroom = max_t(u32, 1, ((u64)bbr->inflight_hi * headroom_fraction) >> BBR3_SCALE);
 	return max_t(u32, bbr->inflight_hi - headroom, bbr3_cwnd_min_target);
 }
@@ -401,15 +428,17 @@ static bool bbr3_is_inflight_too_high(const struct sock *sk,
 				      const struct rate_sample *rs)
 {
 	u32 loss_thresh, ecn_thresh, prior_in_flight;
+	u32 loss_param = clamp_t(u32, READ_ONCE(bbr3_loss_thresh), 1U, BBR3_UNIT);
+	u32 ecn_param = clamp_t(u32, READ_ONCE(bbr3_ecn_thresh), 1U, BBR3_UNIT);
 
 	if (rs->losses > 0 && rs->prior_in_flight > 0) {
 		prior_in_flight = rs->prior_in_flight;
-		loss_thresh = ((u64)prior_in_flight * bbr3_loss_thresh) >> BBR3_SCALE;
+		loss_thresh = ((u64)prior_in_flight * loss_param) >> BBR3_SCALE;
 		if ((u32)rs->losses > max_t(u32, loss_thresh, 1U))
 			return true;
 	}
 	if (rs->delivered_ce > 0 && rs->delivered > 0) {
-		ecn_thresh = ((u64)(u32)rs->delivered * bbr3_ecn_thresh) >> BBR3_SCALE;
+		ecn_thresh = ((u64)(u32)rs->delivered * ecn_param) >> BBR3_SCALE;
 		if ((u32)rs->delivered_ce > max_t(u32, ecn_thresh, 1U))
 			return true;
 	}
@@ -421,9 +450,10 @@ static void bbr3_handle_inflight_too_high(struct sock *sk,
 {
 	struct bbr3 *bbr = inet_csk_ca(sk);
 	u32 beta_inflight, delivered;
+	u32 beta = clamp_t(u32, READ_ONCE(bbr3_beta), BBR3_UNIT / 4, BBR3_UNIT);
 
 	if (rs->prior_in_flight > 0) {
-		beta_inflight = ((u64)rs->prior_in_flight * bbr3_beta) >> BBR3_SCALE;
+		beta_inflight = ((u64)rs->prior_in_flight * beta) >> BBR3_SCALE;
 		delivered = rs->delivered > 0 ? (u32)rs->delivered : 0U;
 		bbr->inflight_hi = max(delivered, beta_inflight);
 	}
@@ -449,7 +479,9 @@ static void bbr3_adapt_lower_bounds(struct sock *sk)
 		if (bbr->inflight_lo == BBR3_INFINITE_U32)
 			bbr->inflight_lo = tcp_snd_cwnd(tcp_sk(sk));
 
-		beta = bbr->loss_in_round ? bbr3_beta : bbr3_ecn_beta;
+		beta = bbr->loss_in_round ?
+			clamp_t(u32, READ_ONCE(bbr3_beta), BBR3_UNIT / 4, BBR3_UNIT) :
+			clamp_t(u32, READ_ONCE(bbr3_ecn_beta), BBR3_UNIT / 4, BBR3_UNIT);
 		bw_lo_target = ((u64)bbr->bw_lo * beta) >> BBR3_SCALE;
 		bbr->bw_lo = max(bbr->bw_latest, bw_lo_target);
 
@@ -618,10 +650,13 @@ static void bbr3_update_min_rtt(struct sock *sk, const struct rate_sample *rs)
 {
 	struct tcp_sock *tp = tcp_sk(sk);
 	struct bbr3 *bbr = inet_csk_ca(sk);
+	u32 min_rtt_win = clamp_t(u32, READ_ONCE(bbr3_min_rtt_win_sec), 1U, 300U);
+	u32 probe_rtt_win = clamp_t(u32, READ_ONCE(bbr3_probe_rtt_win_ms), 500U, 60000U);
+	u32 probe_rtt_ms = min_t(u32, READ_ONCE(bbr3_probe_rtt_mode_ms), 5000U);
 	bool filter_expired;
 
 	filter_expired = after(tcp_jiffies32,
-			       bbr->min_rtt_stamp + bbr3_min_rtt_win_sec * HZ);
+			       bbr->min_rtt_stamp + min_rtt_win * HZ);
 	if (rs->rtt_us >= 0 &&
 	    ((u32)rs->rtt_us < bbr->min_rtt_us ||
 	     (filter_expired && !rs->is_ack_delayed))) {
@@ -632,12 +667,12 @@ static void bbr3_update_min_rtt(struct sock *sk, const struct rate_sample *rs)
 	if (rs->rtt_us >= 0 &&
 	    ((u32)rs->rtt_us < bbr->probe_rtt_min_us ||
 	     after(tcp_jiffies32,
-		   bbr->probe_rtt_min_stamp + msecs_to_jiffies(bbr3_probe_rtt_win_ms)))) {
+		   bbr->probe_rtt_min_stamp + msecs_to_jiffies(probe_rtt_win)))) {
 		bbr->probe_rtt_min_us = rs->rtt_us;
 		bbr->probe_rtt_min_stamp = tcp_jiffies32;
 	}
 
-	if (bbr3_probe_rtt_mode_ms > 0 && filter_expired &&
+	if (probe_rtt_ms > 0 && filter_expired &&
 	    !bbr->idle_restart && bbr->mode != BBR3_PROBE_RTT) {
 		bbr->mode = BBR3_PROBE_RTT;
 		bbr3_save_cwnd(sk);
@@ -652,7 +687,7 @@ static void bbr3_update_min_rtt(struct sock *sk, const struct rate_sample *rs)
 		if (!bbr->probe_rtt_done_stamp &&
 		    tcp_packets_in_flight(tp) <= bbr3_probe_rtt_cwnd(sk)) {
 			bbr->probe_rtt_done_stamp = tcp_jiffies32 +
-				msecs_to_jiffies(bbr3_probe_rtt_mode_ms);
+				msecs_to_jiffies(probe_rtt_ms);
 			bbr->probe_rtt_round_done = 0;
 			bbr->next_rtt_delivered = tp->delivered;
 		} else if (bbr->probe_rtt_done_stamp) {

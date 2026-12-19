@@ -73,11 +73,15 @@ kcfg \
   --module RFKILL \
   --module ZRAM \
   --enable STACKPROTECTOR_STRONG \
+  --enable CC_OPTIMIZE_FOR_PERFORMANCE \
   --enable KASAN_HW_TAGS \
   --enable KPROBES \
   --enable HZ_250 \
   --enable PREEMPT \
   --enable LIST_HARDENED \
+  --enable CPU_IDLE_GOV_TEO \
+  --disable WQ_WATCHDOG \
+  --disable PID_IN_CONTEXTIDR \
   --enable SERIAL_AMBA_PL011_CONSOLE \
   --enable TCP_CONG_ADVANCED \
   --enable TCP_CONG_CUBIC \
@@ -88,6 +92,8 @@ kcfg \
   --set-str DEFAULT_TCP_CONG "cubic" \
   --enable NET_SCH_FQ \
   --enable NET_SCH_FQ_CODEL \
+  --enable NET_SCH_PIE \
+  --enable NET_SCH_FQ_PIE \
   --enable NET_SCH_CAKE \
   --enable NET_SCH_DEFAULT \
   --enable DEFAULT_FQ_CODEL \

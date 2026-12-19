@@ -365,6 +365,7 @@ apply_adios_tuning() {
 LAST_QDISC=""
 LAST_CONG=""
 LAST_NET_IFACE=""
+LAST_RPS_IFACE="__init__"
 ACTIVE_IFACE=""
 apply_net_stack() {
     qdisc="$1"
@@ -377,23 +378,27 @@ apply_net_stack() {
 
     w /proc/sys/net/core/default_qdisc "$qdisc"
     w /proc/sys/net/ipv4/tcp_congestion_control "$cong"
-    w /proc/sys/net/core/rps_sock_flow_entries 32768
 
-    for devpath in /sys/class/net/wlan* /sys/class/net/rmnet_data*; do
-        [ -d "$devpath" ] || continue
-        qcnt=0
-        for rps in "$devpath"/queues/rx-*/rps_cpus; do
-            [ -e "$rps" ] && qcnt=$((qcnt + 1))
-        done
-        [ "$qcnt" -lt 1 ] && qcnt=1
-        flow_cnt=$((32768 / qcnt))
+    # Only rewrite RPS masks/flow tables when the active interface changes
+    if [ "$ACTIVE_IFACE" != "$LAST_RPS_IFACE" ]; then
+        w /proc/sys/net/core/rps_sock_flow_entries 32768
+        for devpath in /sys/class/net/wlan* /sys/class/net/rmnet_data*; do
+            [ -d "$devpath" ] || continue
+            qcnt=0
+            for rps in "$devpath"/queues/rx-*/rps_cpus; do
+                [ -e "$rps" ] && qcnt=$((qcnt + 1))
+            done
+            [ "$qcnt" -lt 1 ] && qcnt=1
+            flow_cnt=$((32768 / qcnt))
 
-        for qdir in "$devpath"/queues/rx-*; do
-            [ -d "$qdir" ] || continue
-            w "$qdir/rps_cpus" 3f
-            w "$qdir/rps_flow_cnt" "$flow_cnt"
+            for qdir in "$devpath"/queues/rx-*; do
+                [ -d "$qdir" ] || continue
+                w "$qdir/rps_cpus" 3f
+                w "$qdir/rps_flow_cnt" "$flow_cnt"
+            done
         done
-    done
+        LAST_RPS_IFACE="$ACTIVE_IFACE"
+    fi
 
     if [ -n "$ACTIVE_IFACE" ] && command -v tc >/dev/null 2>&1; then
         tc qdisc replace dev "$ACTIVE_IFACE" root "$qdisc" >/dev/null 2>&1 || true
