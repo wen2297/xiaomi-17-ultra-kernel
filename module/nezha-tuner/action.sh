@@ -13,10 +13,16 @@ if [ -f "$CFG_FILE" ]; then
     CUR="$(sed -n 's/^MODE=//p' "$CFG_FILE" | head -n 1 | tr -d ' \r\n')"
 fi
 
+BBR_LABEL="BBR/BBRv3"
+if [ -f "$STATUS_FILE" ]; then
+    _bbr="$(sed -n 's/^bbr_algo=//p' "$STATUS_FILE" | head -n 1 | tr -d ' \r\n')"
+    [ -n "$_bbr" ] && BBR_LABEL="$(printf '%s' "$_bbr" | tr '[:lower:]' '[:upper:]')"
+fi
+
 case "$CUR" in
-    auto|"")     NEXT="game"        ; LABEL="強制遊戲模式（300Hz 觸控 + BBRv3/FQ + RFS）" ;;
+    auto|"")     NEXT="game"        ; LABEL="強制遊戲模式（300Hz 觸控 + ${BBR_LABEL}/FQ + RFS）" ;;
     game)        NEXT="weak_signal" ; LABEL="弱訊號救援檔（Westwood + FQ_CODEL，捷運/地下室專用）" ;;
-    weak_signal) NEXT="crowded"     ; LABEL="擁擠基地台救援檔（BBRv3 + CAKE，人潮/跨年/演唱會專用）" ;;
+    weak_signal) NEXT="crowded"     ; LABEL="擁擠基地台救援檔（${BBR_LABEL} + CAKE，人潮/跨年/演唱會專用）" ;;
     crowded)     NEXT="daily"       ; LABEL="強制日常省電平衡模式（CUBIC + FQ_CODEL + 原廠 ADPF）" ;;
     *)           NEXT="auto"        ; LABEL="事件驅動智慧自動模式（FIFO 事件即時感知）" ;;
 esac

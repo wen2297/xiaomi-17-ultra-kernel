@@ -167,10 +167,28 @@ static int apply_rate_mode(int fd, const char *mode) {
         (void)touch_reset_mode(fd, DATA_MODE_REPORT_RATE);
         return 0;
     }
-    /* auto: restore dynamic hardware report rate */
-    (void)touch_set_mode(fd, DATA_MODE_ACTIVE_SM8850, 0);
-    (void)touch_set_mode(fd, DATA_MODE_SYNA_DYN_RATE, 1);
-    (void)touch_reset_mode(fd, DATA_MODE_REPORT_RATE);
+    if (strcmp(mode, "auto") == 0) {
+        /* auto: restore dynamic hardware report rate */
+        (void)touch_set_mode(fd, DATA_MODE_ACTIVE_SM8850, 0);
+        (void)touch_set_mode(fd, DATA_MODE_SYNA_DYN_RATE, 1);
+        (void)touch_reset_mode(fd, DATA_MODE_REPORT_RATE);
+        return 0;
+    }
+    fprintf(stderr, "nezha_touchctl: invalid rate mode '%s' (expected auto|300|eco)\n", mode);
+    return 2;
+}
+
+static int parse_strict_int(const char *s, int *out_val) {
+    if (!s || *s == '\0') {
+        return -1;
+    }
+    errno = 0;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (errno != 0 || end == s || *end != '\0' || v < INT32_MIN || v > INT32_MAX) {
+        return -1;
+    }
+    *out_val = (int)v;
     return 0;
 }
 
@@ -260,11 +278,20 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[1], "rate") == 0 && argc >= 3) {
         rc = apply_rate_mode(fd, argv[2]);
     } else if (strcmp(argv[1], "wet") == 0 && argc >= 3) {
-        int val = atoi(argv[2]) ? 1 : 0;
+        int val = 0;
+        if (parse_strict_int(argv[2], &val) < 0 || (val != 0 && val != 1)) {
+            fprintf(stderr, "nezha_touchctl: invalid wet value '%s' (expected 0 or 1)\n", argv[2]);
+            close(fd);
+            return 2;
+        }
         rc = (touch_set_mode(fd, DATA_MODE_SYNA_GLOVE_STATUS, val) < 0) ? 1 : 0;
     } else if (strcmp(argv[1], "edge") == 0 && argc >= 3) {
-        int lvl = atoi(argv[2]);
-        if (lvl < 0) lvl = 0;
+        int lvl = 0;
+        if (parse_strict_int(argv[2], &lvl) < 0 || lvl < 0) {
+            fprintf(stderr, "nezha_touchctl: invalid edge value '%s' (expected non-negative integer)\n", argv[2]);
+            close(fd);
+            return 2;
+        }
         int32_t edge_max = query_clamped_max(fd, DATA_MODE_EDGE_FILTER, 3, 1, 10);
         if (lvl > edge_max) lvl = edge_max;
         rc = (touch_set_mode(fd, DATA_MODE_EDGE_FILTER, lvl) < 0) ? 1 : 0;

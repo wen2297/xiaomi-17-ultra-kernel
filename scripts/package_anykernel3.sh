@@ -216,7 +216,7 @@ mkdir -p "$MAGISK_DIR"
 MAGISK_APK="$MAGISK_DIR/Magisk-${MAGISK_VERSION}.apk"
 if [[ ! -f "$MAGISK_APK" ]]; then
   echo "[+] Downloading Magisk ${MAGISK_VERSION} for ARM64-v8a AnyKernel3 tools..."
-  curl -fsSL -o "$MAGISK_APK" "$MAGISK_APK_URL"
+  curl -fsSL --retry 3 --connect-timeout 10 -o "$MAGISK_APK" "$MAGISK_APK_URL"
 fi
 printf '%s  %s\n' "$MAGISK_APK_SHA256" "$MAGISK_APK" | sha256sum -c -
 

@@ -28,7 +28,6 @@ supported.vendorpatchlevels=
 BLOCK=boot;
 IS_SLOT_DEVICE=auto;
 RAMDISK_COMPRESSION=auto;
-PATCH_VBMETA_FLAG=auto;
 NO_MAGISK_CHECK=1;
 
 # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
@@ -91,14 +90,9 @@ if [ -d "/sdcard/Download" ]; then
 fi
 
 # Strictly boot-only install: replaces kernel Image in active boot partition only.
-# Does NOT touch init_boot, vendor_boot, dtbo, vbmeta, super, or any Root modules.
+# Does NOT touch init_boot, vendor_boot, dtbo, vbmeta, super, ramdisk, or any Root modules.
 split_boot;
-if [ -f "split_img/ramdisk.cpio" ]; then
-    unpack_ramdisk;
-    write_boot;
-else
-    flash_boot;
-fi
+flash_boot;
 ## end boot install
 
 ui_print "Flash complete! Please install NezhaTuner-SM8850-KSU.zip separately in KernelSU/APatch/Magisk Manager.";

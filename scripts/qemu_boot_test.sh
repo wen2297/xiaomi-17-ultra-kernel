@@ -15,6 +15,13 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/configs/sm8850_base.env"
 
 BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
+case "$BBRV3_ENABLE" in
+  true|false) ;;
+  *)
+    echo "[ERROR] Invalid BBRV3_ENABLE='${BBRV3_ENABLE}' (expected 'true' or 'false')." >&2
+    exit 1
+    ;;
+esac
 
 prepare_arm64_busybox() {
   local workdir="$1"
@@ -24,7 +31,7 @@ prepare_arm64_busybox() {
 
   if [[ ! -f "$magisk_apk" ]]; then
     echo "[+] Downloading Magisk ${MAGISK_VERSION} for ARM64-v8a static BusyBox..."
-    curl -fsSL -o "$magisk_apk" "$MAGISK_APK_URL"
+    curl -fsSL --retry 3 --connect-timeout 10 -o "$magisk_apk" "$MAGISK_APK_URL"
   fi
   printf '%s  %s\n' "$MAGISK_APK_SHA256" "$magisk_apk" | sha256sum -c -
   unzip -o -q "$magisk_apk" 'lib/arm64-v8a/libbusybox.so' -d "$magisk_dir"

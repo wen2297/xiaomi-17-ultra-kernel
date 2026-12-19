@@ -24,7 +24,44 @@ CHILD_PIDS_FILE="$CFG_DIR/child.pids"
 FIFO_PATH="$CFG_DIR/events.fifo"
 TOUCHCTL="$MODDIR/bin/nezha_touchctl"
 
+DOZE_FLAG_FILE="$CFG_DIR/line_doze_added"
+
 mkdir -p "$CFG_DIR"
+
+# Single-instance lock: stop any existing nezha-tunerd.sh and its logcat/child processes
+if [ -f "$CHILD_PIDS_FILE" ]; then
+    while IFS= read -r cpid || [ -n "$cpid" ]; do
+        case "$cpid" in ""|*[!0-9]*) continue ;; esac
+        if [ -r "/proc/$cpid/cmdline" ]; then
+            ccmd="$(tr '\0' ' ' < "/proc/$cpid/cmdline" 2>/dev/null)"
+            case "$ccmd" in
+                *nezha-tunerd.sh*|*sh*|*logcat*|*sleep*)
+                    pkill -P "$cpid" logcat 2>/dev/null || true
+                    kill "$cpid" 2>/dev/null || true
+                    ;;
+            esac
+        fi
+    done < "$CHILD_PIDS_FILE"
+    rm -f "$CHILD_PIDS_FILE"
+fi
+if [ -f "$PID_FILE" ]; then
+    read -r old_pid < "$PID_FILE" 2>/dev/null || old_pid=""
+    case "$old_pid" in
+        ""|*[!0-9]*) ;;
+        *)
+            if [ "$old_pid" != "$$" ] && [ -r "/proc/$old_pid/cmdline" ]; then
+                ocmd="$(tr '\0' ' ' < "/proc/$old_pid/cmdline" 2>/dev/null)"
+                case "$ocmd" in
+                    *nezha-tunerd.sh*)
+                        pkill -P "$old_pid" 2>/dev/null || true
+                        kill "$old_pid" 2>/dev/null || true
+                        sleep 0.2 2>/dev/null || sleep 1
+                        ;;
+                esac
+            fi
+            ;;
+    esac
+fi
 printf '%s\n' "$$" > "$PID_FILE"
 
 [ -f "$GAMES_FILE" ] || cp -f "$MODDIR/games.list" "$GAMES_FILE" 2>/dev/null
@@ -40,6 +77,16 @@ w() {
         chmod 644 "$1" 2>/dev/null || true
     fi
     [ -w "$1" ] && printf '%s\n' "$2" > "$1" 2>/dev/null || true
+}
+
+# Like w(), but returns non-zero on failure so callers know whether the write succeeded
+w_rc() {
+    [ -e "$1" ] || return 1
+    if [ ! -w "$1" ]; then
+        chmod 644 "$1" 2>/dev/null || true
+    fi
+    [ -w "$1" ] || return 1
+    printf '%s\n' "$2" > "$1" 2>/dev/null
 }
 
 # Pure-shell single-line reader (zero fork+exec)
@@ -320,7 +367,7 @@ load_config() {
     GAME_AUTO_BYPASS="0"
 
     if [ -f "$CFG_FILE" ]; then
-        while IFS='=' read -r k v; do
+        while IFS='=' read -r k v || [ -n "$k" ]; do
             case "$k" in
                 ""|\#*) continue ;;
                 MODE)            MODE="$v" ;;
@@ -361,7 +408,7 @@ apply_adios_tuning() {
     LAST_ADIOS_SIG="$sig"
 }
 
-# Delta-cached network stack: tc qdisc is replaced ONLY on the active default-route interface
+# Delta-cached network stack: tc qdisc & RPS apply ONLY on the active default-route interface
 LAST_QDISC=""
 LAST_CONG=""
 LAST_NET_IFACE=""
@@ -379,11 +426,11 @@ apply_net_stack() {
     w /proc/sys/net/core/default_qdisc "$qdisc"
     w /proc/sys/net/ipv4/tcp_congestion_control "$cong"
 
-    # Only rewrite RPS masks/flow tables when the active interface changes
-    if [ "$ACTIVE_IFACE" != "$LAST_RPS_IFACE" ]; then
-        w /proc/sys/net/core/rps_sock_flow_entries 32768
-        for devpath in /sys/class/net/wlan* /sys/class/net/rmnet_data*; do
-            [ -d "$devpath" ] || continue
+    # Only write RPS on the active default interface (never touch other rmnet_data* / IMS interfaces)
+    if [ -n "$ACTIVE_IFACE" ] && [ "$ACTIVE_IFACE" != "$LAST_RPS_IFACE" ]; then
+        devpath="/sys/class/net/$ACTIVE_IFACE"
+        if [ -d "$devpath" ]; then
+            w /proc/sys/net/core/rps_sock_flow_entries 32768
             qcnt=0
             for rps in "$devpath"/queues/rx-*/rps_cpus; do
                 [ -e "$rps" ] && qcnt=$((qcnt + 1))
@@ -396,7 +443,7 @@ apply_net_stack() {
                 w "$qdir/rps_cpus" 3f
                 w "$qdir/rps_flow_cnt" "$flow_cnt"
             done
-        done
+        fi
         LAST_RPS_IFACE="$ACTIVE_IFACE"
     fi
 
@@ -413,6 +460,7 @@ apply_net_stack() {
 ORIG_KA_TIME="7200"
 ORIG_KA_INTVL="75"
 ORIG_KA_PROBES="9"
+ORIG_TCP_MTU_PROBING="0"
 LAST_CHT_SIG=""
 apply_cht_sysctls() {
     sig="$CHT_TUNE"
@@ -426,6 +474,7 @@ apply_cht_sysctls() {
         w /proc/sys/net/ipv4/tcp_keepalive_time "$ORIG_KA_TIME"
         w /proc/sys/net/ipv4/tcp_keepalive_intvl "$ORIG_KA_INTVL"
         w /proc/sys/net/ipv4/tcp_keepalive_probes "$ORIG_KA_PROBES"
+        w /proc/sys/net/ipv4/tcp_mtu_probing "$ORIG_TCP_MTU_PROBING"
     fi
     LAST_CHT_SIG="$sig"
 }
@@ -504,6 +553,7 @@ apply_touch_controls() {
 }
 
 # Delta-cached mi_disp controls: never writes 0 when feature was never enabled
+# HBM thermal hysteresis: throttle >= 42.0C, resume < 40.0C
 LAST_DISP_HBM="0"
 LAST_DISP_CABC="0"
 LAST_DISP_DC="0"
@@ -511,13 +561,16 @@ apply_display_controls() {
     temp_deci="$1"
     [ -n "$MI_DISP_PARAM" ] || return 0
 
-    eff_hbm="$DISP_HBM"
-    if [ "$eff_hbm" = "1" ] && [ "$temp_deci" -ge 420 ]; then
-        eff_hbm="0"
+    if [ "$DISP_HBM" != "1" ]; then
+        HBM_THROTTLED="0"
+    elif [ "$temp_deci" -ge 420 ]; then
         HBM_THROTTLED="1"
-    else
+    elif [ "$HBM_THROTTLED" = "1" ] && [ "$temp_deci" -lt 400 ]; then
         HBM_THROTTLED="0"
     fi
+
+    eff_hbm="$DISP_HBM"
+    [ "$HBM_THROTTLED" = "1" ] && eff_hbm="0"
 
     if [ "$eff_hbm" != "$LAST_DISP_HBM" ]; then
         w "$MI_DISP_PARAM" "1 ${eff_hbm}"
@@ -533,6 +586,22 @@ apply_display_controls() {
     fi
 }
 
+# Parse 8-hex-digit 32-bit two's-complement value safely on both 32-bit mksh and 64-bit sh
+parse_s32_hex() {
+    _h="$1"
+    case "$_h" in
+        [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;;
+        *) _s32=0; return 1 ;;
+    esac
+    _lo="$((0x${_h#????}))"
+    _hi="$((0x${_h%????}))"
+    if [ "$_hi" -ge 32768 ]; then
+        _hi=$((_hi - 65536))
+    fi
+    _s32=$((_hi * 65536 + _lo))
+    return 0
+}
+
 # Focus-ring input mapper (getevent on the resolved /dev/input/eventX); released in camera
 RING_PID=""
 ring_mapper() {
@@ -540,30 +609,47 @@ ring_mapper() {
     rmode="$2"
     getevent -q "$rdev" 2>/dev/null | while read -r f1 f2 f3 f4; do
         case "$f1" in
-            /dev/*:) rtype="$f2"; rval="$f4" ;;
-            *)       rtype="$f1"; rval="$f3" ;;
+            /dev/*:) rtype="$f2"; rcode="$f3"; rval="$f4" ;;
+            *)       rtype="$f1"; rcode="$f2"; rval="$f3" ;;
         esac
         [ "$rtype" = "0002" ] || continue
-        case "$rval" in
-            00000001) dir=1 ;;
-            ffffffff) dir=-1 ;;
+        case "$rcode" in
+            0000|0001|0006|0007|0008) ;;
             *) continue ;;
         esac
+        parse_s32_hex "$rval" || continue
+        delta="$_s32"
+        [ "$delta" -eq 0 ] && continue
+        [ "$delta" -gt 5 ] && delta=5
+        [ "$delta" -lt -5 ] && delta=-5
         case "$rmode" in
             volume)
-                if [ "$dir" = "1" ]; then input keyevent 24; else input keyevent 25; fi
+                if [ "$delta" -gt 0 ]; then
+                    kcode=24; steps="$delta"
+                else
+                    kcode=25; steps=$((-delta))
+                fi
+                i=0
+                while [ "$i" -lt "$steps" ]; do
+                    input keyevent "$kcode"
+                    i=$((i + 1))
+                done
                 ;;
             scroll)
-                if [ "$dir" = "1" ]; then
-                    input swipe 540 1100 540 1400 60
+                if [ "$delta" -gt 0 ]; then
+                    dist=$((delta * 300))
+                    [ "$dist" -gt 900 ] && dist=900
+                    input swipe 540 1100 540 $((1100 + dist)) 60
                 else
-                    input swipe 540 1400 540 1100 60
+                    dist=$((-delta * 300))
+                    [ "$dist" -gt 900 ] && dist=900
+                    input swipe 540 1400 540 $((1400 - dist)) 60
                 fi
                 ;;
             brightness)
                 cur="$(settings get system screen_brightness 2>/dev/null)"
                 case "$cur" in ""|*[!0-9]*) continue ;; esac
-                cur=$((cur + dir * 12))
+                cur=$((cur + delta * 12))
                 [ "$cur" -lt 1 ] && cur=1
                 [ "$cur" -gt 255 ] && cur=255
                 settings put system screen_brightness "$cur" >/dev/null 2>&1
@@ -616,13 +702,13 @@ apply_focus_ring_control() {
     fi
 }
 
-# Xiaomi Surge MCA voter write: string "nezha all <0|1>", never chmod, blacklist nodes untouched
+# Xiaomi Surge MCA voter write: string "nezha all <0|1>\n", never chmod, blacklist nodes untouched
 mca_write() {
-    [ -w "$CHARGE_NODE" ] && printf 'nezha all %s' "$1" > "$CHARGE_NODE" 2>/dev/null
-    return 0
+    [ -w "$CHARGE_NODE" ] || return 1
+    printf 'nezha all %s\n' "$1" > "$CHARGE_NODE" 2>/dev/null
 }
 
-# charge_write <1=suspend|0=resume>
+# charge_write <1=suspend|0=resume>; returns 0 only if write succeeded
 charge_write() {
     cw="$1"
     case "$CHARGE_NODE_TYPE" in
@@ -633,13 +719,16 @@ charge_write() {
             mca_write "$cw"
             ;;
         input_suspend)
-            w "$CHARGE_NODE" "$cw"
+            w_rc "$CHARGE_NODE" "$cw"
             ;;
         charge_control_limit)
-            if [ "$cw" = "1" ]; then w "$CHARGE_NODE" "$CCL_MAX"; else w "$CHARGE_NODE" 0; fi
+            if [ "$cw" = "1" ]; then w_rc "$CHARGE_NODE" "$CCL_MAX"; else w_rc "$CHARGE_NODE" 0; fi
             ;;
         charging_enabled)
-            if [ "$cw" = "1" ]; then w "$CHARGE_NODE" 0; else w "$CHARGE_NODE" 1; fi
+            if [ "$cw" = "1" ]; then w_rc "$CHARGE_NODE" 0; else w_rc "$CHARGE_NODE" 1; fi
+            ;;
+        *)
+            return 1
             ;;
     esac
 }
@@ -654,8 +743,9 @@ apply_charge_control() {
     if ! is_plugged; then
         LIMIT_HOLD="0"
         if [ "$LAST_CHARGE_SUSPENDED" = "1" ]; then
-            charge_write 0
-            LAST_CHARGE_SUSPENDED="0"
+            if charge_write 0; then
+                LAST_CHARGE_SUSPENDED="0"
+            fi
         fi
         return 0
     fi
@@ -682,31 +772,41 @@ apply_charge_control() {
     fi
 
     if [ "$want_suspend" != "$LAST_CHARGE_SUSPENDED" ]; then
-        charge_write "$want_suspend"
-        LAST_CHARGE_SUSPENDED="$want_suspend"
+        if charge_write "$want_suspend"; then
+            LAST_CHARGE_SUSPENDED="$want_suspend"
+        fi
     fi
 }
 
 # Always hand charging back to the stock voter (daemon stop / module disable)
 charge_release() {
     [ -n "$CHARGE_NODE" ] || return 0
-    charge_write 0
-    LAST_CHARGE_SUSPENDED="0"
+    if charge_write 0; then
+        LAST_CHARGE_SUSPENDED="0"
+    fi
 }
 
 # LINE Doze whitelist (after 60s boot watchdog has cleared boot_guard)
 DOZE_ADDED="0"
+[ -f "$DOZE_FLAG_FILE" ] && DOZE_ADDED="1"
+LINE_MISSING="0"
 apply_doze_whitelist() {
     read_line "$GUARD_FILE"
     [ "${_rl_out:-0}" = "0" ] || return 0
     if [ "$TW_DOZE_WHITELIST" = "1" ] && [ "$TW_APP_OPT" = "1" ]; then
         [ "$DOZE_ADDED" = "1" ] && return 0
-        if pm list packages jp.naver.line.android 2>/dev/null | grep -q 'jp.naver.line.android'; then
-            dumpsys deviceidle whitelist +jp.naver.line.android >/dev/null 2>&1 || true
-            DOZE_ADDED="1"
+        [ "$LINE_MISSING" = "1" ] && return 0
+        if pm list packages jp.naver.line.android 2>/dev/null | grep -Fxq 'package:jp.naver.line.android'; then
+            if dumpsys deviceidle whitelist +jp.naver.line.android >/dev/null 2>&1; then
+                : > "$DOZE_FLAG_FILE"
+                DOZE_ADDED="1"
+            fi
+        else
+            LINE_MISSING="1"
         fi
-    elif [ "$DOZE_ADDED" = "1" ]; then
+    elif [ -f "$DOZE_FLAG_FILE" ]; then
         dumpsys deviceidle whitelist -jp.naver.line.android >/dev/null 2>&1 || true
+        rm -f "$DOZE_FLAG_FILE"
         DOZE_ADDED="0"
     fi
 }
@@ -733,9 +833,15 @@ apply_common_baseline() {
     case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_KA_INTVL="$_rl_out" ;; esac
     read_line /proc/sys/net/ipv4/tcp_keepalive_probes
     case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_KA_PROBES="$_rl_out" ;; esac
+    read_line /proc/sys/net/ipv4/tcp_mtu_probing
+    case "$_rl_out" in ""|*[!0-9]*) ORIG_TCP_MTU_PROBING="0" ;; *) ORIG_TCP_MTU_PROBING="$_rl_out" ;; esac
 
     read_line /proc/sys/vm/vfs_cache_pressure
     case "$_rl_out" in ""|*[!0-9]*) ORIG_VFS_CACHE_PRESSURE="100" ;; *) ORIG_VFS_CACHE_PRESSURE="$_rl_out" ;; esac
+
+    ORIG_READ_AHEAD="128"
+    read_line /sys/block/sda/queue/read_ahead_kb
+    case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_READ_AHEAD="$_rl_out" ;; esac
 
     # Smart cpuidle governor: upgrade generic "menu" -> "teo", strictly preserve "qcom-lpm"
     read_line /sys/devices/system/cpu/cpuidle/current_governor
@@ -775,7 +881,6 @@ apply_common_baseline() {
     w /proc/sys/net/netfilter/nf_conntrack_udp_timeout 45
     w /proc/sys/net/netfilter/nf_conntrack_udp_timeout_stream 180
     w /proc/sys/net/ipv4/ip_no_pmtu_disc 0
-    w /proc/sys/net/ipv4/tcp_mtu_probing 1
     w /proc/sys/net/ipv6/conf/all/optimistic_dad 1
     w /proc/sys/net/ipv6/conf/default/optimistic_dad 1
     w /proc/sys/net/ipv6/conf/all/use_optimistic 1
@@ -796,6 +901,7 @@ apply_common_baseline() {
 }
 
 ORIG_VFS_CACHE_PRESSURE="100"
+ORIG_READ_AHEAD="128"
 LAST_READ_AHEAD=""
 apply_read_ahead() {
     ra_kb="$1"
@@ -828,6 +934,9 @@ apply_sleep_profile() {
     w_uclamp background cpu.uclamp.max 15
     w_uclamp system-background cpu.uclamp.max 15
     apply_net_stack fq_codel "$DAILY_ALGO"
+    w /proc/sys/net/ipv4/tcp_low_latency 0
+    w /proc/sys/net/ipv4/tcp_ecn 2
+    w /proc/sys/net/ipv4/tcp_autocorking 1
     set_wifi_powersave on
     apply_touch_controls daily
 }
@@ -951,12 +1060,21 @@ write_status() {
     read_line /sys/devices/system/cpu/cpu6/core_ctl/min_cpus
     C6_MIN="${_rl_out:-n/a}"
 
-    IO_SCHED="$(get_io_sched)"
-    if [ -s /sys/fs/pstore/console-ramoops-0 ]; then
-        PSTORE_CRASH="detected"
-    else
-        PSTORE_CRASH="clean"
+    CUR_ACTIVE_QDISC="$CUR_QDISC"
+    if [ -n "$ACTIVE_IFACE" ] && command -v tc >/dev/null 2>&1; then
+        _tc_out="$(tc qdisc show dev "$ACTIVE_IFACE" 2>/dev/null | head -n 1)"
+        _tc_q="$(printf '%s\n' "$_tc_out" | awk '$1 == "qdisc" && $2 != "" { print $2; exit }')"
+        [ -n "$_tc_q" ] && CUR_ACTIVE_QDISC="$_tc_q"
     fi
+
+    IO_SCHED="$(get_io_sched)"
+    PSTORE_CRASH="clean"
+    for pf in /sys/fs/pstore/console-ramoops-* /sys/fs/pstore/dmesg-ramoops-*; do
+        if [ -s "$pf" ]; then
+            PSTORE_CRASH="detected"
+            break
+        fi
+    done
 
     PANEL_STR="n/a"
     if [ -n "$MI_DISP_PANEL" ]; then
@@ -964,6 +1082,7 @@ write_status() {
         PANEL_STR="${_rl_out:-n/a}"
     fi
 
+    STATUS_TMP="${STATUS_FILE}.tmp"
     {
         echo "updated=$NOW"
         echo "version=2.2.0"
@@ -979,6 +1098,7 @@ write_status() {
         echo "tcp_cong=$CUR_TCP"
         echo "bbr_algo=$BBR_ALGO"
         echo "default_qdisc=$CUR_QDISC"
+        echo "active_qdisc=$CUR_ACTIVE_QDISC"
         echo "wifi_powersave=${LAST_WIFI_PS:-n/a}"
         echo "rfs_entries=$CUR_RFS"
         echo "io_sched=$IO_SCHED"
@@ -997,7 +1117,7 @@ write_status() {
         echo "charge_suspended=$LAST_CHARGE_SUSPENDED"
         echo "pstore_crash=$PSTORE_CRASH"
         echo "active_iface=${ACTIVE_IFACE:-n/a}"
-        echo "net_algo=${CUR_TCP}+${CUR_QDISC}"
+        echo "net_algo=${CUR_TCP}+${CUR_ACTIVE_QDISC}"
         echo "cht_tune=$CHT_TUNE"
         echo "cht_keepalive=${CUR_KA:-n/a}"
         echo "tw_app_opt=$TW_APP_OPT"
@@ -1007,7 +1127,7 @@ write_status() {
         echo "focus_ring_event=${FOCUS_RING_EVENT:-n/a}"
         echo "batt_current_ma=$(get_batt_current_ma)"
         echo "boot_guard=$GUARD_VAL"
-    } > "$STATUS_FILE"
+    } > "$STATUS_TMP" && mv -f "$STATUS_TMP" "$STATUS_FILE"
 }
 
 LAST_APPLIED_PROFILE=""
@@ -1184,11 +1304,17 @@ TICK_WRITER_PID=""
 cleanup() {
     stop_ring_mapper
     charge_release
-    apply_read_ahead 128
+    apply_read_ahead "$ORIG_READ_AHEAD"
     w /proc/sys/vm/vfs_cache_pressure "$ORIG_VFS_CACHE_PRESSURE"
-    [ -n "$LOGCAT_WRITER_PID" ] && kill "$LOGCAT_WRITER_PID" 2>/dev/null || true
-    [ -n "$TICK_WRITER_PID" ] && kill "$TICK_WRITER_PID" 2>/dev/null || true
-    rm -f "$CHILD_PIDS_FILE" "$FIFO_PATH"
+    if [ -n "$LOGCAT_WRITER_PID" ]; then
+        pkill -P "$LOGCAT_WRITER_PID" logcat 2>/dev/null || true
+        kill "$LOGCAT_WRITER_PID" 2>/dev/null || true
+    fi
+    if [ -n "$TICK_WRITER_PID" ]; then
+        pkill -P "$TICK_WRITER_PID" 2>/dev/null || true
+        kill "$TICK_WRITER_PID" 2>/dev/null || true
+    fi
+    rm -f "$CHILD_PIDS_FILE" "$FIFO_PATH" "${STATUS_FILE}.tmp"
 }
 trap cleanup EXIT TERM INT
 
@@ -1246,7 +1372,7 @@ while IFS= read -r line <&3; do
             reconcile_state 1
             ;;
         *wm_set_resumed_activity*)
-            pkg="$(printf '%s' "$line" | sed -n 's/.*\[\([0-9]*,\)\{1,2\}\([a-zA-Z0-9_.]*\)\/.*/\2/p')"
+            pkg="$(printf '%s' "$line" | sed -n 's/.*\[\([0-9a-fA-F]*,\)\{1,4\}\([a-zA-Z0-9_.]*\)\/.*/\2/p')"
             if [ -n "$pkg" ] && [ "$pkg" != "$CURRENT_FG" ]; then
                 CURRENT_FG="$pkg"
                 reconcile_state 0

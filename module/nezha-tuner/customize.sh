@@ -18,7 +18,7 @@ for list in games.list games_heavy.list videos.list tw_apps.list tw_finance.list
         ui_print "- 已初始化清單: $CFG_DIR/$list"
     else
         added=0
-        while IFS= read -r entry; do
+        while IFS= read -r entry || [ -n "$entry" ]; do
             case "$entry" in
                 ""|\#*) continue ;;
             esac
@@ -65,6 +65,7 @@ printf '0\n' > "$CFG_DIR/boot_guard"
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
+set_perm "$MODPATH/uninstall.sh" 0 0 0755
 set_perm "$MODPATH/nezha-tunerd.sh" 0 0 0755
 [ -f "$MODPATH/bin/nezha_touchctl" ] && set_perm "$MODPATH/bin/nezha_touchctl" 0 0 0755
 

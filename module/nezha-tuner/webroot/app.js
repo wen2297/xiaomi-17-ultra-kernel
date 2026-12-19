@@ -1,10 +1,28 @@
 (() => {
   const CFG_FILE = "/data/adb/nezha_tuner/config.env";
   const STATUS_FILE = "/data/adb/nezha_tuner/status.log";
-  const PID_FILE = "/data/adb/nezha_tuner/daemon.pid";
+  const FIFO_PATH = "/data/adb/nezha_tuner/events.fifo";
 
-  const CHECKBOX_KEYS = ["TOUCH_WET", "DISP_HBM", "DISP_CABC", "DISP_DC", "CHARGE_BYPASS", "CHT_TUNE", "TW_APP_OPT", "TW_DOZE_WHITELIST", "GAME_AUTO_BYPASS"];
-  const SELECT_KEYS = ["MODE", "NET_RESCUE", "TOUCH_RATE", "TOUCH_EDGE", "FOCUS_RING_MODE", "CHARGE_LIMIT"];
+  const CHECKBOX_KEYS = [
+    "TOUCH_WET",
+    "DISP_HBM",
+    "DISP_CABC",
+    "DISP_DC",
+    "CHARGE_BYPASS",
+    "CHT_TUNE",
+    "TW_APP_OPT",
+    "TW_DOZE_WHITELIST",
+    "GAME_AUTO_BYPASS"
+  ];
+  const SELECT_ALLOWLIST = {
+    MODE: ["auto", "game", "daily", "weak_signal", "crowded"],
+    NET_RESCUE: ["auto", "weak_signal", "crowded"],
+    TOUCH_RATE: ["auto", "300", "eco"],
+    TOUCH_EDGE: ["0", "1", "2", "3"],
+    FOCUS_RING_MODE: ["off", "scroll", "volume", "brightness"],
+    CHARGE_LIMIT: ["0", "80", "85", "90"]
+  };
+  const SELECT_KEYS = Object.keys(SELECT_ALLOWLIST);
 
   let toastTimer = null;
 
@@ -69,7 +87,8 @@
 
     const tempStr = st.batt_temp_c ? `${st.batt_temp_c} °C (${st.batt_cap || "--"}%)` : "-- °C";
     setText("st-temp", tempStr);
-    setText("st-tcp", `${st.tcp_cong || "--"} / ${st.default_qdisc || "--"} · PS:${st.wifi_powersave || "n/a"}`);
+    const effQdisc = st.active_qdisc || st.default_qdisc || "--";
+    setText("st-tcp", `${st.tcp_cong || "--"} / ${effQdisc} · PS:${st.wifi_powersave || "n/a"}`);
     setText("st-profile", `${st.active_profile || "--"} (${st.thermal_state || "normal"}) · min:${st.core_min_cpus || "--"}`);
     setText("st-io", `${st.io_sched || "--"} (${st.adios_read_node || "n/a"})`);
     setText("st-ufs", st.ufs_path && st.ufs_path !== "unsupported"
@@ -80,13 +99,13 @@
 
     const iface = st.active_iface || "n/a";
     const mobile = /^(rmnet|ccmni)/.test(iface);
-    setText("st-net", `${iface} · ${(st.net_algo || "--").replace(/\+/g, "+")} · KA:${st.cht_keepalive || "--"}s`);
+    setText("st-net", `${iface} · ${st.net_algo || "--"} · KA:${st.cht_keepalive || "--"}s`);
     setPill("tag-iface", iface !== "n/a", mobile ? `行動網路 ${iface}` : `Wi-Fi/其他 ${iface}`, "未偵測到網卡");
     const chtDesc = document.getElementById("desc-cht");
     if (chtDesc) {
       chtDesc.textContent = st.cht_tune === "1"
         ? `已啟用：keepalive ${st.cht_keepalive || "--"}s、MTU probing；僅作用於 ${iface}，不動 IMS`
-        : "CGNAT keepalive 240s、464XLAT MTU probing；僅作用於目前預設網卡，不動 IMS";
+        : "已停用：維持系統預設 keepalive 與 MTU probing；僅作用於目前預設網卡，不動 IMS";
     }
 
     const bbrAlgo = st.bbr_algo || "bbr";
@@ -140,10 +159,11 @@
   function fmtCurrent(raw) {
     const ua = parseInt(raw, 10);
     if (isNaN(ua)) return "--";
-    const ma = Math.trunc(ua / 1000);
-    if (ma === 0) return "旁路直供 (0 mA)";
-    if (ma < 0) return `充電中 (+${Math.abs(ma)} mA)`;
-    return `放電中 (-${ma} mA)`;
+    if (ua === 0) return "旁路直供 (0 mA)";
+    const absUa = Math.abs(ua);
+    const mag = absUa < 1000 ? "<1" : String(Math.round(absUa / 1000));
+    if (ua < 0) return `充電中 (+${mag} mA)`;
+    return `放電中 (-${mag} mA)`;
   }
 
   async function loadCurrent() {
@@ -161,7 +181,9 @@
     });
     SELECT_KEYS.forEach((k) => {
       const el = document.getElementById("cfg-" + k);
-      if (el && cfg[k] !== undefined) el.value = cfg[k];
+      if (el && cfg[k] !== undefined && SELECT_ALLOWLIST[k].includes(cfg[k])) {
+        el.value = cfg[k];
+      }
     });
   }
 
@@ -180,21 +202,37 @@
   }
 
   async function saveConfig() {
-    const lines = [];
-    SELECT_KEYS.forEach((k) => {
+    const args = [];
+    for (const k of SELECT_KEYS) {
       const el = document.getElementById("cfg-" + k);
-      if (el) lines.push(`${k}=${el.value}`);
-    });
-    CHECKBOX_KEYS.forEach((k) => {
+      if (!el) continue;
+      const val = String(el.value);
+      if (!SELECT_ALLOWLIST[k].includes(val)) {
+        showToast(`無效設定值：${k}`);
+        return;
+      }
+      args.push(`'${k}=${val}'`);
+    }
+    for (const k of CHECKBOX_KEYS) {
       const el = document.getElementById("cfg-" + k);
-      if (el) lines.push(`${k}=${el.checked ? "1" : "0"}`);
-    });
+      if (!el) continue;
+      const val = el.checked ? "1" : "0";
+      args.push(`'${k}=${val}'`);
+    }
 
-    const payload = lines.join("\\n") + "\\n";
-    const cmd = `mkdir -p /data/adb/nezha_tuner && printf '${payload}' > "${CFG_FILE}" && if [ -p /data/adb/nezha_tuner/events.fifo ]; then timeout 1 sh -c 'printf "RELOAD\\n" > /data/adb/nezha_tuner/events.fifo' 2>/dev/null || true; fi`;
+    const cmd = [
+      "mkdir -p /data/adb/nezha_tuner",
+      `printf '%s\\n' ${args.join(" ")} > "${CFG_FILE}"`,
+      `if [ -p "${FIFO_PATH}" ]; then timeout 1 sh -c 'printf "RELOAD\\n" > "${FIFO_PATH}"' 2>/dev/null || true; echo RELOADED; else echo NO_DAEMON; fi`
+    ].join(" && ");
+
     try {
-      await ksuExec(cmd);
-      showToast("設定已儲存並即時生效");
+      const out = (await ksuExec(cmd)).trim();
+      if (out.includes("NO_DAEMON")) {
+        showToast("設定已儲存，但守護進程未執行");
+      } else {
+        showToast("設定已儲存並即時生效");
+      }
       setTimeout(loadAll, 400);
     } catch (e) {
       showToast("寫入失敗：" + e.message);
@@ -212,6 +250,8 @@
       showToast("狀態已更新");
     });
     loadAll();
-    setInterval(loadCurrent, 5000);
+    setInterval(() => {
+      if (!document.hidden) loadCurrent();
+    }, 5000);
   });
 })();

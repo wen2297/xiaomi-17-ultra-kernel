@@ -21,12 +21,12 @@ apply_strict_patch() {
     return 0
   fi
 
-  if ! patch -p1 --dry-run -N -F 2 < "$patch_file"; then
+  if ! patch -p1 --dry-run -N -F 0 < "$patch_file"; then
     echo "[ERROR] Patch conflict detected for: ${label} (${patch_file})" >&2
     exit 1
   fi
 
-  patch -p1 -N -F 2 < "$patch_file"
+  patch -p1 -N -F 0 < "$patch_file"
 
   local rej_files
   rej_files="$(find . -name '*.rej' -print)"
@@ -39,9 +39,11 @@ apply_strict_patch() {
 
 pushd "$COMMON_DIR" >/dev/null
 
-# 1. Mandatory Xiaomi SM8850 DRM clone validation bypass (KMI-neutral static function fix)
+# 1. Mandatory Xiaomi SM8850 DRM clone validation bypass (KMI-neutral static function fix; 6.12.69+)
 if grep -q 'bypassing clone validation for crtc' drivers/gpu/drm/drm_atomic_helper.c; then
   echo "[+] Xiaomi SM8850 DRM clone validation bypass already present, skipping."
+elif ! grep -q 'drm_atomic_check_valid_clones' drivers/gpu/drm/drm_atomic_helper.c; then
+  echo "[+] drm_atomic_check_valid_clones() absent in this branch (e.g. 6.12.23), skipping."
 else
   apply_strict_patch "Xiaomi SM8850 DRM clone validation bypass" \
     "$REPO_ROOT/patches/xiaomi-sm8850/0001-drm-bypass-clone-validation.patch"
@@ -52,7 +54,15 @@ if [[ ! -f include/trace/hooks/dmv_debug.h ]]; then
   echo "[+] Installing legacy SM8850 DMV debug vendor hooks..."
   cp "$REPO_ROOT/patches/xiaomi-sm8850/dmv_debug.h" include/trace/hooks/dmv_debug.h
   if ! grep -q '<trace/hooks/dmv_debug.h>' drivers/android/vendor_hooks.c; then
-    sed -i '/#include <trace\/hooks\/usb.h>/a #include <trace\/hooks\/dmv_debug.h>' drivers/android/vendor_hooks.c
+    if ! grep -q '^#include <trace/hooks/usb\.h>' drivers/android/vendor_hooks.c; then
+      echo "[ERROR] Anchor '#include <trace/hooks/usb.h>' not found in drivers/android/vendor_hooks.c!" >&2
+      exit 1
+    fi
+    sed -i '/^#include <trace\/hooks\/usb\.h>/a #include <trace\/hooks\/dmv_debug.h>' drivers/android/vendor_hooks.c
+    if ! grep -q '<trace/hooks/dmv_debug.h>' drivers/android/vendor_hooks.c; then
+      echo "[ERROR] Failed to insert '#include <trace/hooks/dmv_debug.h>' into drivers/android/vendor_hooks.c!" >&2
+      exit 1
+    fi
   fi
   for sym in \
     android_vh_handle_add_fec_mismatch_blks \

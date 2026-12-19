@@ -31,15 +31,6 @@ enum bbr3_mode {
 	BBR3_PROBE_RTT,
 };
 
-/* BBRv3 4-phase PROBE_BW sub-states */
-enum bbr3_ack_phase {
-	BBR3_ACKS_INIT,
-	BBR3_ACKS_REFILLING,
-	BBR3_ACKS_PROBE_STARTING,
-	BBR3_ACKS_PROBE_FEEDBACK,
-	BBR3_ACKS_PROBE_STOPPING,
-};
-
 enum bbr3_cycle_phase {
 	BBR3_BW_PROBE_UP = 0,
 	BBR3_BW_PROBE_DOWN = 1,
@@ -47,7 +38,7 @@ enum bbr3_cycle_phase {
 	BBR3_BW_PROBE_REFILL = 3,
 };
 
-/* Compact per-socket BBRv3 state (104 bytes == ICSK_CA_PRIV_SIZE on ARM64 GKI 6.12) */
+/* Compact per-socket BBRv3 state (<= ICSK_CA_PRIV_SIZE = 104 bytes on ARM64 GKI 6.12) */
 struct bbr3 {
 	u32	min_rtt_us;		/* min RTT in min_rtt_win_sec window */
 	u32	min_rtt_stamp;		/* timestamp of min_rtt_us */
@@ -58,23 +49,22 @@ struct bbr3 {
 	u64	cycle_mstamp;		/* time of this cycle phase start */
 	u32	mode:3,			/* current bbr3_mode */
 		prev_ca_state:3,	/* CA state on previous ACK */
-		packet_conservation:1,	/* use packet conservation? */
+		inflight_hi_reduced:1,	/* throttled inflight_hi once this round */
 		round_start:1,		/* start of packet-timed tx->ack round? */
 		idle_restart:1,		/* restarting after idle? */
 		probe_rtt_round_done:1,	/* a round-trip in PROBE_RTT? */
 		cycle_idx:3,		/* current bbr3_cycle_phase */
-		ack_phase:3,		/* bbr3_ack_phase */
-		bw_probe_up_rounds:5,	/* cwnd-limited rounds in PROBE_UP */
 		full_bw_reached:1,	/* reached full bw in Startup? */
 		full_bw_cnt:2,		/* rounds without bw growth */
 		loss_in_round:1,	/* packet loss observed this round */
 		ecn_in_round:1,		/* ECN CE observed this round */
 		extra_acked_win_rtts:5,	/* age of extra_acked, in round trips */
-		extra_acked_win_idx:1;	/* current index in extra_acked[] */
+		extra_acked_win_idx:1,	/* current index in extra_acked[] */
+		has_seen_rtt:1,		/* have we seen an RTT sample yet? */
+		unused_flags:7;
 	u32	pacing_gain:10,		/* current gain for pacing rate */
 		cwnd_gain:10,		/* current gain for cwnd */
-		has_seen_rtt:1,		/* have we seen an RTT sample yet? */
-		unused_bits:11;
+		unused_bits:12;
 	u32	prior_cwnd;		/* cwnd saved before loss/probe_rtt */
 	u32	bw_lo;			/* lower bound on sending bandwidth */
 	u32	bw_hi[2];		/* max recent measured bw (2-cycle max) */
@@ -255,15 +245,15 @@ static u32 bbr3_tso_segs_goal(struct sock *sk)
 static u32 bbr3_bdp(struct sock *sk, u32 bw, int gain)
 {
 	struct bbr3 *bbr = inet_csk_ca(sk);
-	u32 bdp;
-	u64 w;
+	u64 w, bdp;
 
-	if (unlikely(bbr->min_rtt_us == BBR3_INFINITE_U32))
+	if (unlikely(!bbr->min_rtt_us || bbr->min_rtt_us == BBR3_INFINITE_U32))
 		return TCP_INIT_CWND;
 
 	w = (u64)bw * bbr->min_rtt_us;
-	bdp = (((w * gain) >> BBR3_SCALE) + BW_UNIT - 1) / BW_UNIT;
-	return bdp;
+	w = mul_u64_u32_shr(w, (u32)gain, BBR3_SCALE);
+	bdp = (w >> BW_SCALE) + !!(w & (BW_UNIT - 1));
+	return (u32)min_t(u64, bdp, U32_MAX);
 }
 
 static u32 bbr3_quantization_budget(struct sock *sk, u32 cwnd)
@@ -359,8 +349,11 @@ static void bbr3_advance_max_bw_filter(struct sock *sk)
 {
 	struct bbr3 *bbr = inet_csk_ca(sk);
 
-	if (!bbr->bw_hi[1])
+	if (!bbr->bw_hi[1]) {
+		if (bbr->bw_latest)
+			bbr->bw_hi[0] = bbr->bw_latest;
 		return;
+	}
 	bbr->bw_hi[0] = bbr->bw_hi[1];
 	bbr->bw_hi[1] = 0;
 }
@@ -425,17 +418,24 @@ static void bbr3_update_ack_aggregation(struct sock *sk,
 }
 
 static bool bbr3_is_inflight_too_high(const struct sock *sk,
-				      const struct rate_sample *rs)
+				      const struct rate_sample *rs,
+				      bool *out_loss)
 {
 	u32 loss_thresh, ecn_thresh, prior_in_flight;
 	u32 loss_param = clamp_t(u32, READ_ONCE(bbr3_loss_thresh), 1U, BBR3_UNIT);
 	u32 ecn_param = clamp_t(u32, READ_ONCE(bbr3_ecn_thresh), 1U, BBR3_UNIT);
 
+	if (out_loss)
+		*out_loss = false;
+
 	if (rs->losses > 0 && rs->prior_in_flight > 0) {
 		prior_in_flight = rs->prior_in_flight;
 		loss_thresh = ((u64)prior_in_flight * loss_param) >> BBR3_SCALE;
-		if ((u32)rs->losses > max_t(u32, loss_thresh, 1U))
+		if ((u32)rs->losses > max_t(u32, loss_thresh, 1U)) {
+			if (out_loss)
+				*out_loss = true;
 			return true;
+		}
 	}
 	if (rs->delivered_ce > 0 && rs->delivered > 0) {
 		ecn_thresh = ((u64)(u32)rs->delivered * ecn_param) >> BBR3_SCALE;
@@ -446,11 +446,18 @@ static bool bbr3_is_inflight_too_high(const struct sock *sk,
 }
 
 static void bbr3_handle_inflight_too_high(struct sock *sk,
-					  const struct rate_sample *rs)
+					  const struct rate_sample *rs,
+					  bool is_loss)
 {
 	struct bbr3 *bbr = inet_csk_ca(sk);
 	u32 beta_inflight, delivered;
-	u32 beta = clamp_t(u32, READ_ONCE(bbr3_beta), BBR3_UNIT / 4, BBR3_UNIT);
+	u32 beta = is_loss ?
+		clamp_t(u32, READ_ONCE(bbr3_beta), BBR3_UNIT / 4, BBR3_UNIT) :
+		clamp_t(u32, READ_ONCE(bbr3_ecn_beta), BBR3_UNIT / 4, BBR3_UNIT);
+
+	if (bbr->inflight_hi_reduced)
+		return;
+	bbr->inflight_hi_reduced = 1;
 
 	if (rs->prior_in_flight > 0) {
 		beta_inflight = ((u64)rs->prior_in_flight * beta) >> BBR3_SCALE;
@@ -460,7 +467,6 @@ static void bbr3_handle_inflight_too_high(struct sock *sk,
 	if (bbr->mode == BBR3_PROBE_BW && bbr->cycle_idx == BBR3_BW_PROBE_UP) {
 		bbr->cycle_idx = BBR3_BW_PROBE_DOWN;
 		bbr->cycle_mstamp = tcp_sk(sk)->tcp_mstamp;
-		bbr->ack_phase = BBR3_ACKS_PROBE_STOPPING;
 		bbr->bw_probe_wait_ms = 2000 + get_random_u32_below(1000);
 	}
 }
@@ -517,7 +523,6 @@ static void bbr3_start_bw_probe_down(struct sock *sk)
 	bbr->mode = BBR3_PROBE_BW;
 	bbr->cycle_idx = BBR3_BW_PROBE_DOWN;
 	bbr->cycle_mstamp = tcp_sk(sk)->tcp_mstamp;
-	bbr->ack_phase = BBR3_ACKS_PROBE_STOPPING;
 	bbr->bw_probe_wait_ms = 2000 + get_random_u32_below(1000);
 	bbr3_reset_lower_bounds(sk);
 }
@@ -536,9 +541,7 @@ static void bbr3_start_bw_probe_refill(struct sock *sk)
 	struct bbr3 *bbr = inet_csk_ca(sk);
 
 	bbr3_reset_lower_bounds(sk);
-	bbr->bw_probe_up_rounds = 0;
 	bbr->bw_probe_up_acks = 0;
-	bbr->ack_phase = BBR3_ACKS_REFILLING;
 	bbr->cycle_idx = BBR3_BW_PROBE_REFILL;
 	bbr->next_rtt_delivered = tcp_sk(sk)->delivered;
 }
@@ -547,7 +550,6 @@ static void bbr3_start_bw_probe_up(struct sock *sk)
 {
 	struct bbr3 *bbr = inet_csk_ca(sk);
 
-	bbr->ack_phase = BBR3_ACKS_PROBE_STARTING;
 	bbr->next_rtt_delivered = tcp_sk(sk)->delivered;
 	bbr->cycle_mstamp = tcp_sk(sk)->tcp_mstamp;
 	bbr->cycle_idx = BBR3_BW_PROBE_UP;
@@ -562,6 +564,8 @@ static void bbr3_update_cycle_phase(struct sock *sk,
 	struct bbr3 *bbr = inet_csk_ca(sk);
 	u32 inflight = tcp_packets_in_flight(tp);
 	u64 elapsed_us = tcp_stamp_us_delta(tp->tcp_mstamp, bbr->cycle_mstamp);
+	u32 min_rtt_us = (bbr->min_rtt_us && bbr->min_rtt_us != BBR3_INFINITE_U32) ?
+			 bbr->min_rtt_us : USEC_PER_MSEC;
 	u32 bdp = bbr3_bdp(sk, bbr3_bw(sk), BBR3_UNIT);
 
 	if (bbr->mode != BBR3_PROBE_BW)
@@ -571,7 +575,7 @@ static void bbr3_update_cycle_phase(struct sock *sk,
 	case BBR3_BW_PROBE_DOWN:
 		if (bbr->round_start)
 			bbr3_advance_max_bw_filter(sk);
-		if (inflight <= bdp || elapsed_us >= (u64)bbr->min_rtt_us)
+		if (inflight <= bdp || elapsed_us >= (u64)min_rtt_us)
 			bbr3_start_bw_probe_cruise(sk);
 		break;
 
@@ -587,10 +591,6 @@ static void bbr3_update_cycle_phase(struct sock *sk,
 		break;
 
 	case BBR3_BW_PROBE_UP:
-		if (bbr->round_start) {
-			bbr->bw_probe_up_rounds = min_t(u32, 30,
-							bbr->bw_probe_up_rounds + 1);
-		}
 		if (bbr->inflight_hi != BBR3_INFINITE_U32 && rs->acked_sacked > 0) {
 			bbr->bw_probe_up_acks += rs->acked_sacked;
 			if (bbr->bw_probe_up_acks >= bbr->bw_probe_up_cnt) {
@@ -602,7 +602,7 @@ static void bbr3_update_cycle_phase(struct sock *sk,
 		}
 		if (inflight >= bbr3_inflight(sk, bbr3_max_bw(sk),
 					      bbr3_probe_bw_gain[BBR3_BW_PROBE_UP]) &&
-		    elapsed_us >= (u64)bbr->min_rtt_us) {
+		    elapsed_us >= (u64)min_rtt_us) {
 			bbr3_start_bw_probe_down(sk);
 		}
 		break;
@@ -617,7 +617,7 @@ static void bbr3_check_drain(struct sock *sk, const struct rate_sample *rs)
 	struct bbr3 *bbr = inet_csk_ca(sk);
 
 	if (bbr->mode == BBR3_STARTUP &&
-	    (bbr->full_bw_reached || bbr3_is_inflight_too_high(sk, rs))) {
+	    (bbr->full_bw_reached || bbr3_is_inflight_too_high(sk, rs, NULL))) {
 		bbr->mode = BBR3_DRAIN;
 		bbr->full_bw_reached = 1;
 		tcp_sk(sk)->snd_ssthresh = bbr3_inflight(sk, bbr3_max_bw(sk), BBR3_UNIT);
@@ -638,6 +638,8 @@ static void bbr3_check_probe_rtt_done(struct sock *sk)
 	      after(tcp_jiffies32, bbr->probe_rtt_done_stamp)))
 		return;
 
+	if (bbr->probe_rtt_min_us > 0 && bbr->probe_rtt_min_us != BBR3_INFINITE_U32)
+		bbr->min_rtt_us = bbr->probe_rtt_min_us;
 	bbr->min_rtt_stamp = tcp_jiffies32;
 	tcp_snd_cwnd_set(tp, max(tcp_snd_cwnd(tp), bbr->prior_cwnd));
 	if (!bbr->full_bw_reached)
@@ -657,19 +659,19 @@ static void bbr3_update_min_rtt(struct sock *sk, const struct rate_sample *rs)
 
 	filter_expired = after(tcp_jiffies32,
 			       bbr->min_rtt_stamp + min_rtt_win * HZ);
-	if (rs->rtt_us >= 0 &&
-	    ((u32)rs->rtt_us < bbr->min_rtt_us ||
-	     (filter_expired && !rs->is_ack_delayed))) {
-		bbr->min_rtt_us = rs->rtt_us;
-		bbr->min_rtt_stamp = tcp_jiffies32;
-	}
+	if (rs->rtt_us > 0) {
+		if (!bbr->min_rtt_us || (u32)rs->rtt_us < bbr->min_rtt_us ||
+		    (filter_expired && !rs->is_ack_delayed)) {
+			bbr->min_rtt_us = (u32)rs->rtt_us;
+			bbr->min_rtt_stamp = tcp_jiffies32;
+		}
 
-	if (rs->rtt_us >= 0 &&
-	    ((u32)rs->rtt_us < bbr->probe_rtt_min_us ||
-	     after(tcp_jiffies32,
-		   bbr->probe_rtt_min_stamp + msecs_to_jiffies(probe_rtt_win)))) {
-		bbr->probe_rtt_min_us = rs->rtt_us;
-		bbr->probe_rtt_min_stamp = tcp_jiffies32;
+		if (!bbr->probe_rtt_min_us || (u32)rs->rtt_us < bbr->probe_rtt_min_us ||
+		    after(tcp_jiffies32,
+			  bbr->probe_rtt_min_stamp + msecs_to_jiffies(probe_rtt_win))) {
+			bbr->probe_rtt_min_us = (u32)rs->rtt_us;
+			bbr->probe_rtt_min_stamp = tcp_jiffies32;
+		}
 	}
 
 	if (probe_rtt_ms > 0 && filter_expired &&
@@ -677,7 +679,6 @@ static void bbr3_update_min_rtt(struct sock *sk, const struct rate_sample *rs)
 		bbr->mode = BBR3_PROBE_RTT;
 		bbr3_save_cwnd(sk);
 		bbr->probe_rtt_done_stamp = 0;
-		bbr->ack_phase = BBR3_ACKS_PROBE_STOPPING;
 		bbr->next_rtt_delivered = tp->delivered;
 	}
 
@@ -733,29 +734,21 @@ static void bbr3_set_cwnd(struct sock *sk, u32 acked, u32 bw, int gain)
 	struct bbr3 *bbr = inet_csk_ca(sk);
 	u32 cwnd = tcp_snd_cwnd(tp), target_cwnd;
 
-	if (!acked)
-		goto done;
-
 	if (bbr->prev_ca_state >= TCP_CA_Recovery &&
 	    inet_csk(sk)->icsk_ca_state < TCP_CA_Recovery) {
 		cwnd = max(cwnd, bbr->prior_cwnd);
-		bbr->packet_conservation = 0;
 	}
 
 	target_cwnd = bbr3_bdp(sk, bw, gain);
 	target_cwnd += bbr3_extra_acked(sk);
 	target_cwnd = bbr3_quantization_budget(sk, target_cwnd);
 
-	if (bbr->packet_conservation) {
-		cwnd = max(cwnd, tcp_packets_in_flight(tp) + acked);
-	} else if (bbr->full_bw_reached) {
+	if (bbr->full_bw_reached)
 		cwnd = min(cwnd + acked, target_cwnd);
-	} else if (cwnd < target_cwnd || tp->delivered < TCP_INIT_CWND) {
+	else if (cwnd < target_cwnd || tp->delivered < TCP_INIT_CWND)
 		cwnd = cwnd + acked;
-	}
 	cwnd = max(cwnd, bbr3_cwnd_min_target);
 
-done:
 	tcp_snd_cwnd_set(tp, min(cwnd, tp->snd_cwnd_clamp));
 	if (bbr->mode == BBR3_PROBE_RTT)
 		tcp_snd_cwnd_set(tp, min(tcp_snd_cwnd(tp), bbr3_probe_rtt_cwnd(sk)));
@@ -767,6 +760,7 @@ static void bbr3_main(struct sock *sk, u32 ack, int flag,
 		      const struct rate_sample *rs)
 {
 	struct bbr3 *bbr = inet_csk_ca(sk);
+	bool too_high_loss = false;
 	u32 bw;
 
 	bbr3_update_round_start(sk, rs);
@@ -774,6 +768,7 @@ static void bbr3_main(struct sock *sk, u32 ack, int flag,
 		bbr3_adapt_lower_bounds(sk);
 		bbr->loss_in_round = 0;
 		bbr->ecn_in_round = 0;
+		bbr->inflight_hi_reduced = 0;
 		bbr->bw_latest = 0;
 		bbr->inflight_latest = 0;
 	}
@@ -786,8 +781,8 @@ static void bbr3_main(struct sock *sk, u32 ack, int flag,
 	if (rs->delivered_ce > 0)
 		bbr->ecn_in_round = 1;
 	if ((rs->losses > 0 || rs->delivered_ce > 0) &&
-	    bbr3_is_inflight_too_high(sk, rs))
-		bbr3_handle_inflight_too_high(sk, rs);
+	    bbr3_is_inflight_too_high(sk, rs, &too_high_loss))
+		bbr3_handle_inflight_too_high(sk, rs, too_high_loss);
 
 	bbr3_update_cycle_phase(sk, rs);
 	bbr3_check_full_bw_reached(sk, rs);
@@ -797,7 +792,17 @@ static void bbr3_main(struct sock *sk, u32 ack, int flag,
 
 	bw = bbr3_bw(sk);
 	bbr3_set_pacing_rate(sk, bw, bbr->pacing_gain);
-	bbr3_set_cwnd(sk, rs->acked_sacked, bw, bbr->cwnd_gain);
+	if (rs->acked_sacked > 0) {
+		bbr3_set_cwnd(sk, rs->acked_sacked, bw, bbr->cwnd_gain);
+	} else {
+		struct tcp_sock *tp = tcp_sk(sk);
+
+		if (bbr->mode == BBR3_PROBE_RTT)
+			tcp_snd_cwnd_set(tp, min(tcp_snd_cwnd(tp),
+						 bbr3_probe_rtt_cwnd(sk)));
+		else
+			bbr3_bound_cwnd_for_inflight_model(sk);
+	}
 	bbr->prev_ca_state = inet_csk(sk)->icsk_ca_state;
 }
 
@@ -810,6 +815,8 @@ static void bbr3_init(struct sock *sk)
 
 	tp->snd_ssthresh = TCP_INFINITE_SSTHRESH;
 	bbr->min_rtt_us = tcp_min_rtt(tp);
+	if (!bbr->min_rtt_us)
+		bbr->min_rtt_us = BBR3_INFINITE_U32;
 	bbr->min_rtt_stamp = tcp_jiffies32;
 	bbr->probe_rtt_min_us = bbr->min_rtt_us;
 	bbr->probe_rtt_min_stamp = tcp_jiffies32;
@@ -817,10 +824,10 @@ static void bbr3_init(struct sock *sk)
 	bbr->prior_cwnd = 0;
 	bbr->mode = BBR3_STARTUP;
 	bbr->cycle_idx = BBR3_BW_PROBE_UP;
-	bbr->ack_phase = BBR3_ACKS_INIT;
 	bbr->pacing_gain = bbr3_startup_pacing_gain;
 	bbr->cwnd_gain = bbr3_startup_cwnd_gain;
 	bbr->has_seen_rtt = 0;
+	bbr->unused_flags = 0;
 	bbr->unused_bits = 0;
 	bbr->bw_lo = BBR3_INFINITE_U32;
 	bbr->bw_hi[0] = 0;
@@ -841,11 +848,10 @@ static void bbr3_init(struct sock *sk)
 	bbr->bw_probe_wait_ms = 2000;
 	bbr->bw_probe_up_cnt = 1;
 	bbr->bw_probe_up_acks = 0;
-	bbr->bw_probe_up_rounds = 0;
 	bbr->next_rtt_delivered = tp->delivered;
 	bbr->cycle_mstamp = tp->tcp_mstamp;
 	bbr->prev_ca_state = TCP_CA_Open;
-	bbr->packet_conservation = 0;
+	bbr->inflight_hi_reduced = 0;
 	bbr->round_start = 0;
 	bbr->idle_restart = 0;
 	bbr->probe_rtt_round_done = 0;
@@ -869,6 +875,7 @@ static u32 bbr3_undo_cwnd(struct sock *sk)
 	bbr->full_bw_cnt = 0;
 	bbr->loss_in_round = 0;
 	bbr->ecn_in_round = 0;
+	bbr->inflight_hi_reduced = 0;
 	bbr3_reset_lower_bounds(sk);
 	return tcp_snd_cwnd(tcp_sk(sk));
 }

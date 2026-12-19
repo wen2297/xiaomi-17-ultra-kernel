@@ -86,6 +86,7 @@ jobs:
         run: |
           source configs/sm8850_base.env
           CCACHE_BIN="/usr/bin/ccache"
+          CCACHE_FLAVOR="sys"
           ECS_TMP="$GITHUB_WORKSPACE/.ccache-ecs-tmp"
           rm -rf "$ECS_TMP"
           mkdir -p "$ECS_TMP" "$HOME/.local/bin"
@@ -97,6 +98,7 @@ jobs:
              "$ECS_TMP/ccache" --version >/dev/null 2>&1; then
             mv -f "$ECS_TMP/ccache" "$HOME/.local/bin/ccache"
             CCACHE_BIN="$HOME/.local/bin/ccache"
+            CCACHE_FLAVOR="ecs"
             echo "[+] ccache-ECS (${CCACHE_ECS_VERSION}) installed at ${CCACHE_BIN}"
             "$CCACHE_BIN" --version | head -n 2
           else
@@ -105,25 +107,34 @@ jobs:
 
           rm -rf "$ECS_TMP"
           echo "CCACHE_BIN=${CCACHE_BIN}" >> "$GITHUB_ENV"
+          echo "CCACHE_FLAVOR=${CCACHE_FLAVOR}" >> "$GITHUB_ENV"
 
       - name: Build Nezha SM8850 Adaptive Tuner v2.2.0 (FIFO Event-Driven + WebUI)
         run: |
           chmod +x scripts/*.sh
           scripts/build_tuner_module.sh "$GITHUB_WORKSPACE/dist"
 
-      - name: Configure ccache
+      - name: Pre-Flight validate inputs & configure ccache
+        env:
+          KERNEL_SUFFIX: ${{ inputs.kernel_suffix }}
         run: |
-          echo "CCACHE_DIR=$HOME/.ccache-nezha-cctv18-v4-${{ inputs.kernel_branch }}-bbrv3-${{ inputs.bbrv3_enable }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}" >> "$GITHUB_ENV"
+          if [[ ! "$KERNEL_SUFFIX" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+            echo "[ERROR] Invalid kernel_suffix '${KERNEL_SUFFIX}' (allowed: ^[a-zA-Z0-9._-]+$)." >&2
+            exit 1
+          fi
+          CACHE_SCOPE="nezha-cctv18-v5-${{ inputs.kernel_branch }}-${{ env.CCACHE_FLAVOR }}-bbrv3-${{ inputs.bbrv3_enable }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}"
+          echo "CCACHE_DIR=$HOME/.ccache-${CACHE_SCOPE}" >> "$GITHUB_ENV"
+          echo "CCACHE_KEY=ccache-${CACHE_SCOPE}" >> "$GITHUB_ENV"
           echo "CCACHE_MAXSIZE=1.8G" >> "$GITHUB_ENV"
 
       - name: Restore ccache
+        id: restore_ccache
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-cctv18-v4-${{ inputs.kernel_branch }}-bbrv3-${{ inputs.bbrv3_enable }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}-${{ github.run_id }}
+          key: ${{ env.CCACHE_KEY }}
           restore-keys: |
-            ccache-nezha-cctv18-v4-${{ inputs.kernel_branch }}-bbrv3-${{ inputs.bbrv3_enable }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}-
-            ccache-nezha-cctv18-v4-${{ inputs.kernel_branch }}-bbrv3-${{ inputs.bbrv3_enable }}-
+            ccache-nezha-cctv18-v5-${{ inputs.kernel_branch }}-${{ env.CCACHE_FLAVOR }}-bbrv3-${{ inputs.bbrv3_enable }}-
 
       - name: Download cctv18 android16-6.12 GKI source & Clang 19 / Rust / build-tools
         run: |
@@ -132,26 +143,31 @@ jobs:
           rm -rf "$WORKDIR"
           mkdir -p "$WORKDIR/clang19" "$WORKDIR/rust"
 
+          # TODO: add pinned SHA256 verification for clang/rust/build-tools archives once recorded from trusted release
+          dl_with_retry() {
+            local url="$1"
+            local out_name="$2"
+            local label="$3"
+            local attempt
+            for attempt in 1 2 3; do
+              rm -f "$WORKDIR/$out_name"
+              if aria2c -q -s16 -x16 -k1M "$url" -d "$WORKDIR" -o "$out_name"; then
+                return 0
+              fi
+              echo "[WARN] ${label} download attempt ${attempt}/3 failed; retrying..." >&2
+              sleep 3
+            done
+            echo "[ERROR] Failed to download ${label} (${url}) after 3 attempts!" >&2
+            return 1
+          }
+
           echo "[+] Downloading cctv18 GKI (${{ inputs.kernel_branch }}) and LLVM Clang 19 r536225..."
           PIDS=()
 
           (
             BRANCH="${{ inputs.kernel_branch }}"
             ZIP_URL="${GKI_COMMON_REPO}/archive/refs/heads/${BRANCH}.zip"
-            DL_OK=0
-            for attempt in 1 2 3; do
-              rm -f "$WORKDIR/common.zip"
-              if aria2c -q -s16 -x16 -k1M "$ZIP_URL" -d "$WORKDIR" -o common.zip; then
-                DL_OK=1
-                break
-              fi
-              echo "[WARN] GKI source download attempt ${attempt}/3 failed; retrying..." >&2
-              sleep 3
-            done
-            if (( DL_OK != 1 )); then
-              echo "[ERROR] Failed to download ${ZIP_URL} after 3 attempts!" >&2
-              exit 1
-            fi
+            dl_with_retry "$ZIP_URL" "common.zip" "GKI source"
             unzip -q "$WORKDIR/common.zip" -d "$WORKDIR"
             mv "$WORKDIR/android_gki_kernel_common-${BRANCH}" "$WORKDIR/common"
             rm -f "$WORKDIR/common.zip"
@@ -159,27 +175,21 @@ jobs:
           PIDS+=($!)
 
           (
-            aria2c -q -s16 -x16 -k1M \
-              "${TOOLCHAIN_RELEASE_BASE}/clang-r536225.zip" \
-              -d "$WORKDIR" -o clang.zip
+            dl_with_retry "${TOOLCHAIN_RELEASE_BASE}/clang-r536225.zip" "clang.zip" "clang.zip"
             unzip -q "$WORKDIR/clang.zip" -d "$WORKDIR/clang19"
             rm -f "$WORKDIR/clang.zip"
           ) &
           PIDS+=($!)
 
           (
-            aria2c -q -s16 -x16 -k1M \
-              "${TOOLCHAIN_RELEASE_BASE}/rust.zip" \
-              -d "$WORKDIR" -o rust.zip
+            dl_with_retry "${TOOLCHAIN_RELEASE_BASE}/rust.zip" "rust.zip" "rust.zip"
             unzip -q "$WORKDIR/rust.zip" -d "$WORKDIR/rust"
             rm -f "$WORKDIR/rust.zip"
           ) &
           PIDS+=($!)
 
           (
-            aria2c -q -s16 -x16 -k1M \
-              "${TOOLCHAIN_RELEASE_BASE}/build-tools.zip" \
-              -d "$WORKDIR" -o build-tools.zip
+            dl_with_retry "${TOOLCHAIN_RELEASE_BASE}/build-tools.zip" "build-tools.zip" "build-tools.zip"
             unzip -q "$WORKDIR/build-tools.zip" -d "$WORKDIR"
             rm -f "$WORKDIR/build-tools.zip"
           ) &
@@ -343,11 +353,11 @@ jobs:
           ls -lh "$COMMON_DIR/out/arch/arm64/boot/Image"
 
       - name: Save ccache immediately after successful compile
-        if: inputs.ccache_update && steps.compile.outcome == 'success'
+        if: inputs.ccache_update && steps.compile.outcome == 'success' && steps.restore_ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-nezha-cctv18-v4-${{ inputs.kernel_branch }}-bbrv3-${{ inputs.bbrv3_enable }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}-${{ github.run_id }}
+          key: ${{ env.CCACHE_KEY }}
 
       - name: Layer 2 Anti-Brick Gate — QEMU ARM64 Boot Smoke Test
         env:
@@ -428,7 +438,22 @@ jobs:
           cd release_dist
           ls -lh
 
-          source ./META.env
+          KMI_LABEL=""
+          BASE_VER=""
+          KERNEL_RELEASE=""
+          BBRV3_ENABLE="false"
+          ADIOS_EFFECTIVE="false"
+          LZ4_ZSTD_ENABLE="false"
+          while IFS='=' read -r k v || [[ -n "$k" ]]; do
+            case "$k" in
+              KMI_LABEL)       KMI_LABEL="$v" ;;
+              BASE_VER)        BASE_VER="$v" ;;
+              KERNEL_RELEASE)  KERNEL_RELEASE="$v" ;;
+              BBRV3_ENABLE)    BBRV3_ENABLE="$v" ;;
+              ADIOS_EFFECTIVE) ADIOS_EFFECTIVE="$v" ;;
+              LZ4_ZSTD_ENABLE) LZ4_ZSTD_ENABLE="$v" ;;
+            esac
+          done < ./META.env
           if [[ -z "${BASE_VER:-}" ]]; then
             echo "[ERROR] BASE_VER missing in META.env!" >&2
             exit 1
@@ -444,17 +469,17 @@ jobs:
           ## ${RELEASE_TITLE}
 
           - **基礎來源**：\`cctv18/android_gki_kernel_common\`（\`${{ inputs.kernel_branch }}\` / \`${KERNEL_RELEASE}\` / **${KMI_LABEL}**）
-          - **Root 模式**：**No-KSU (Pure Boot)** — 保留您裝置 \`init_boot\` 既有 Root（KernelSU LKM / Magisk / APatch），避免雙重鉤子衝突，專為 Horizon Kernel Flasher 設計。
+          - **Root 模式**：**No-KSU (Pure Boot)** — 保留您裝置 \`init_boot\` 既有 Root（KernelSU LKM / Magisk / APatch），避免雙重鉤子衝突，專為 \`magiskboot\` 重打包或原版 Kernel Flasher 設計。
           - **ABI / KMI 一致性**：嚴格保持原生 \`LTO=none\` + \`GENDWARFKSYMS --stable\` + \`DWARF5\` + \`RFKILL=m\` + \`ZRAM=m\`，使 100% 符號 CRC 與原廠 \`vendor_dlkm\` / \`system_dlkm\` 完全相符。
-          - **功能開關**：\`BBRv3=${BBRV3_ENABLE:-false}\`（零 ABI 變動 \`tcp_bbr3\`、預設維持 \`cubic\`）、\`ADIOS=${ADIOS_EFFECTIVE:-false}\`、\`LZ4/ZSTD=${LZ4_ZSTD_ENABLE:-false}\` + 原生 \`cubic\`/\`bbr\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`cake\` + \`MGLRU\` + 小米 SM8850 必要 DRM 修復。
+          - **功能開關**：\`BBRv3=${BBRV3_ENABLE:-false}\`（零 ABI 變動 \`tcp_bbr3\`、預設維持 \`cubic\`）、\`ADIOS=${ADIOS_EFFECTIVE:-false}\`、\`LZ4/ZSTD=${LZ4_ZSTD_ENABLE:-false}\` + 原生 \`cubic\`/\`bbr\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`fq_pie\`/\`cake\` + \`MGLRU\` + \`WQ_WATCHDOG=n\` / \`PID_IN_CONTEXTIDR=n\` + 小米 SM8850 必要 DRM 修復。
           - **多層防死機驗證**：
             1. **第 1 層**：Image 二進位/大小檢查 + \`LTO_NONE\` / \`GENDWARFKSYMS --stable\` / \`MODVERSIONS\` / \`vmlinux.symvers\`（\`vendor_data_pad\` ABI CRC）驗證。
             2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`cubic/bbr/westwood\`、啟用時驗證 \`bbr3\` 動態切換與零 Panic/Oops）。
-            3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + 嚴格 \`boot\`-only（絕不碰觸 \`init_boot\`），刷前自動備份目標 \`boot\` 分區至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`。
-            4. **第 4 層**：\`NezhaTuner v2.2.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動停用）。
+            3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + 嚴格 \`boot\`-only（\`split_boot; flash_boot;\`，絕不碰觸 \`init_boot\`、\`vbmeta\` 或 \`ramdisk\`），刷前自動備份目標 \`boot\` 分區至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`。
+            4. **第 4 層**：\`NezhaTuner v2.2.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動停用並釋放 MCA 投票）。
 
           ### 安裝與使用方式
-          - **刷入核心**：使用 Horizon Kernel Flasher 刷入 \`AnyKernel3-*.zip\`（或於電腦端以 \`magiskboot\` 將隨附的原始 \`Image\` 重打包進精簡 ROM 的原廠 \`boot.img\`）。
+          - **刷入核心（推薦）**：建議於電腦端以 \`magiskboot\` 將隨附的原始 \`Image\` 重打包進對應版本的原廠 \`boot.img\`，或使用原版 Kernel Flasher（亦可透過 Horizon Kernel Flasher）刷入 \`AnyKernel3-*.zip\`。
           - **配套調教模組（完整保留暗色 WebUI）**：於 Root 管理器內獨立安裝 **\`NezhaTuner-SM8850-KSU.zip\`**，支援中華電信（弱訊號 \`westwood\` / 擁擠 \`cake+bbr3\`（無則退回 \`bbr\`）/ 遊戲 \`fq+bbr3\`）、Wi-Fi 省電、300 Hz 觸控／濕手／防誤觸、TCL M10 \`mi_disp\` HBM/CABC/DC、大師變焦環全域映射與充電上限保護。
 
           ### SHA256 校驗

@@ -20,14 +20,23 @@ if [[ ! -f "$DEFCONFIG" ]]; then
   exit 1
 fi
 
+if [[ ! "$KERNEL_SUFFIX" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+  echo "[ERROR] Invalid KERNEL_SUFFIX '${KERNEL_SUFFIX}' (allowed: ^[a-zA-Z0-9._-]+$)." >&2
+  exit 1
+fi
+
 case "$KERNEL_BRANCH" in
   android16-6.12-2025-06)
     KMI_GEN="android16-5"
     KMI_LABEL="KMI5-HyperOS3"
     ;;
-  android16-6.12-2026-03|*)
+  android16-6.12-2026-03)
     KMI_GEN="android16-6"
     KMI_LABEL="KMI6-HyperOS4"
+    ;;
+  *)
+    echo "[ERROR] Unsupported KERNEL_BRANCH '${KERNEL_BRANCH}' (expected android16-6.12-2026-03 or android16-6.12-2025-06)." >&2
+    exit 1
     ;;
 esac
 
@@ -63,6 +72,7 @@ kcfg \
   --disable HEADERS_INSTALL \
   --disable TRIM_UNUSED_KSYMS \
   --disable MODULE_SIG_FORCE \
+  --disable MODULE_SIG_PROTECT \
   --set-str MODULE_SIG_PROTECT_LIST "" \
   --enable LTO_NONE \
   --disable LTO_CLANG_THIN \
