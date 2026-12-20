@@ -52,12 +52,30 @@ for n in /sys/class/qcom-battery/input_suspend /sys/class/power_supply/battery/i
 done
 [ -w /sys/class/power_supply/battery/charge_control_limit ] && printf '0\n' > /sys/class/power_supply/battery/charge_control_limit 2>/dev/null
 
-# 4. Remove LINE from Doze whitelist ONLY if added by this module
+# 4. Restore original block I/O schedulers saved before switching to adios
+ORIG_IO_SCHED_FILE="$CFG_DIR/orig_io_sched"
+if [ -r "$ORIG_IO_SCHED_FILE" ]; then
+    while IFS='=' read -r _dev _sched || [ -n "$_dev" ]; do
+        case "$_dev" in sd[a-z]*) ;; *) continue ;; esac
+        _sched="${_sched%$(printf '\r')}"
+        case "$_sched" in ""|*[!a-zA-Z0-9._-]*) continue ;; esac
+        _qsched="/sys/block/${_dev}/queue/scheduler"
+        if [ -r "$_qsched" ] && [ -w "$_qsched" ]; then
+            IFS= read -r _avail < "$_qsched" 2>/dev/null || _avail=""
+            _avail="$(printf '%s' "$_avail" | tr -d '[]')"
+            case " $_avail " in
+                *" $_sched "*) printf '%s\n' "$_sched" > "$_qsched" 2>/dev/null || true ;;
+            esac
+        fi
+    done < "$ORIG_IO_SCHED_FILE"
+fi
+
+# 5. Remove LINE from Doze whitelist ONLY if added by this module
 if [ -f "$DOZE_FLAG_FILE" ]; then
     dumpsys deviceidle whitelist -jp.naver.line.android >/dev/null 2>&1 || true
 fi
 
 rm -f "$CFG_DIR/status.log" "$CFG_DIR/status.log.tmp" \
       "$PID_FILE" "$CHILD_PIDS_FILE" "$CFG_DIR/events.fifo" \
-      "$CFG_DIR/boot_guard" "$DOZE_FLAG_FILE"
+      "$CFG_DIR/boot_guard" "$DOZE_FLAG_FILE" "$ORIG_IO_SCHED_FILE"
 exit 0

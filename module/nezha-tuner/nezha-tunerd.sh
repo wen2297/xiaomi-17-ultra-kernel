@@ -25,6 +25,8 @@ FIFO_PATH="$CFG_DIR/events.fifo"
 TOUCHCTL="$MODDIR/bin/nezha_touchctl"
 
 DOZE_FLAG_FILE="$CFG_DIR/line_doze_added"
+ORIG_IO_SCHED_FILE="$CFG_DIR/orig_io_sched"
+ZRAM_INIT_LOG="$CFG_DIR/zram_init.log"
 
 mkdir -p "$CFG_DIR"
 
@@ -154,15 +156,25 @@ for cand in \
     fi
 done
 
-# Dynamically probe ADIOS 3 latency nodes (prefer lat_target_read, fallback read_lat_target)
+# Dynamically probe ADIOS 3 latency nodes (called AFTER switching sd* scheduler to adios)
 ADIOS_READ_NODE="n/a"
 ADIOS_HAS_WIN="0"
-if [ -e /sys/block/sda/queue/iosched/lat_target_read ]; then
-    ADIOS_READ_NODE="lat_target_read"
-elif [ -e /sys/block/sda/queue/iosched/read_lat_target ]; then
-    ADIOS_READ_NODE="read_lat_target"
-fi
-[ -e /sys/block/sda/queue/iosched/global_latency_window ] && ADIOS_HAS_WIN="1"
+probe_adios_nodes() {
+    ADIOS_READ_NODE="n/a"
+    ADIOS_HAS_WIN="0"
+    for _ad in /sys/block/sda/queue/iosched /sys/block/sd*/queue/iosched; do
+        [ -d "$_ad" ] || continue
+        if [ -e "$_ad/lat_target_read" ]; then
+            ADIOS_READ_NODE="lat_target_read"
+        elif [ -e "$_ad/read_lat_target" ]; then
+            ADIOS_READ_NODE="read_lat_target"
+        fi
+        [ -e "$_ad/global_latency_window" ] && ADIOS_HAS_WIN="1"
+        if [ "$ADIOS_READ_NODE" != "n/a" ] || [ "$ADIOS_HAS_WIN" = "1" ]; then
+            break
+        fi
+    done
+}
 
 # Compute RAM-aware MGLRU min_ttl_ms (12GB -> 1000ms, 16GB+ -> 1500ms)
 MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)"
@@ -322,17 +334,79 @@ get_active_iface() {
     printf '%s' "$_ai"
 }
 
-get_io_sched() {
-    read_line /sys/block/sda/queue/scheduler
-    case "$_rl_out" in
+extract_active_sched() {
+    case "$1" in
         *\[*\]*)
-            _s="${_rl_out#*\[}"
+            _s="${1#*\[}"
             printf '%s' "${_s%%\]*}"
             ;;
         *)
-            printf '%s' "${_rl_out:-n/a}"
+            printf '%s' "${1:-n/a}"
             ;;
     esac
+}
+
+get_io_sched() {
+    read_line /sys/block/sda/queue/scheduler
+    extract_active_sched "$_rl_out"
+}
+
+save_orig_io_sched() {
+    _dev="$1"
+    _cur="$2"
+    [ -n "$_dev" ] && [ -n "$_cur" ] && [ "$_cur" != "n/a" ] || return 0
+    if [ -f "$ORIG_IO_SCHED_FILE" ] && grep -q "^${_dev}=" "$ORIG_IO_SCHED_FILE" 2>/dev/null; then
+        return 0
+    fi
+    printf '%s=%s\n' "$_dev" "$_cur" >> "$ORIG_IO_SCHED_FILE" 2>/dev/null || true
+}
+
+restore_io_sched() {
+    [ -r "$ORIG_IO_SCHED_FILE" ] || return 0
+    while IFS='=' read -r _dev _sched || [ -n "$_dev" ]; do
+        case "$_dev" in sd[a-z]*) ;; *) continue ;; esac
+        _sched="${_sched%$(printf '\r')}"
+        case "$_sched" in ""|*[!a-zA-Z0-9._-]*) continue ;; esac
+        _qsched="/sys/block/${_dev}/queue/scheduler"
+        [ -r "$_qsched" ] || continue
+        read_line "$_qsched"
+        _avail="$(printf '%s' "$_rl_out" | tr -d '[]')"
+        case " $_avail " in
+            *" $_sched "*)
+                w_rc "$_qsched" "$_sched" || true
+                ;;
+        esac
+    done < "$ORIG_IO_SCHED_FILE"
+    rm -f "$ORIG_IO_SCHED_FILE"
+}
+
+# Switch sd* to adios BEFORE probing ADIOS_READ_NODE; restore original scheduler when disabled
+LAST_IO_SCHED_OPT=""
+apply_io_sched_policy() {
+    [ "$IO_SCHED_ADIOS" = "$LAST_IO_SCHED_OPT" ] && return 0
+    if [ "$IO_SCHED_ADIOS" = "1" ]; then
+        for blk in /sys/block/sd*; do
+            _qsched="$blk/queue/scheduler"
+            [ -r "$_qsched" ] || continue
+            read_line "$_qsched"
+            _avail="$(printf '%s' "$_rl_out" | tr -d '[]')"
+            case " $_avail " in
+                *" adios "*) ;;
+                *) continue ;;
+            esac
+            _cur="$(extract_active_sched "$_rl_out")"
+            _dev="${blk##*/}"
+            if [ "$_cur" != "adios" ]; then
+                save_orig_io_sched "$_dev" "$_cur"
+                w_rc "$_qsched" adios || true
+            fi
+        done
+    else
+        restore_io_sched
+    fi
+    probe_adios_nodes
+    LAST_ADIOS_SIG=""
+    LAST_IO_SCHED_OPT="$IO_SCHED_ADIOS"
 }
 
 # Load unified WebUI config.env with mtime tracking
@@ -365,26 +439,32 @@ load_config() {
     TW_APP_OPT="1"
     TW_DOZE_WHITELIST="1"
     GAME_AUTO_BYPASS="0"
+    DAILY_NET_PROFILE="bbr3_fq"
+    IO_SCHED_ADIOS="1"
+    ZRAM_ALGO="lz4"
 
     if [ -f "$CFG_FILE" ]; then
         while IFS='=' read -r k v || [ -n "$k" ]; do
             case "$k" in
                 ""|\#*) continue ;;
-                MODE)            MODE="$v" ;;
-                NET_RESCUE)      NET_RESCUE="$v" ;;
-                TOUCH_RATE)      TOUCH_RATE="$v" ;;
-                TOUCH_WET)       TOUCH_WET="$v" ;;
-                TOUCH_EDGE)      TOUCH_EDGE="$v" ;;
-                DISP_HBM)        DISP_HBM="$v" ;;
-                DISP_CABC)       DISP_CABC="$v" ;;
-                DISP_DC)         DISP_DC="$v" ;;
-                FOCUS_RING_MODE) FOCUS_RING_MODE="$v" ;;
-                CHARGE_LIMIT)    CHARGE_LIMIT="$v" ;;
-                CHARGE_BYPASS)   CHARGE_BYPASS="$v" ;;
-                CHT_TUNE)        CHT_TUNE="$v" ;;
-                TW_APP_OPT)      TW_APP_OPT="$v" ;;
+                MODE)              MODE="$v" ;;
+                NET_RESCUE)        NET_RESCUE="$v" ;;
+                TOUCH_RATE)        TOUCH_RATE="$v" ;;
+                TOUCH_WET)         TOUCH_WET="$v" ;;
+                TOUCH_EDGE)        TOUCH_EDGE="$v" ;;
+                DISP_HBM)          DISP_HBM="$v" ;;
+                DISP_CABC)         DISP_CABC="$v" ;;
+                DISP_DC)           DISP_DC="$v" ;;
+                FOCUS_RING_MODE)   FOCUS_RING_MODE="$v" ;;
+                CHARGE_LIMIT)      CHARGE_LIMIT="$v" ;;
+                CHARGE_BYPASS)     CHARGE_BYPASS="$v" ;;
+                CHT_TUNE)          CHT_TUNE="$v" ;;
+                TW_APP_OPT)        TW_APP_OPT="$v" ;;
                 TW_DOZE_WHITELIST) TW_DOZE_WHITELIST="$v" ;;
-                GAME_AUTO_BYPASS) GAME_AUTO_BYPASS="$v" ;;
+                GAME_AUTO_BYPASS)  GAME_AUTO_BYPASS="$v" ;;
+                DAILY_NET_PROFILE) DAILY_NET_PROFILE="$v" ;;
+                IO_SCHED_ADIOS)    IO_SCHED_ADIOS="$v" ;;
+                ZRAM_ALGO)         ZRAM_ALGO="$v" ;;
             esac
         done < "$CFG_FILE"
     fi
@@ -454,6 +534,15 @@ apply_net_stack() {
     LAST_QDISC="$qdisc"
     LAST_CONG="$cong"
     LAST_NET_IFACE="$ACTIVE_IFACE"
+}
+
+# Daily & screen-off default network profile (default: detected bbr3/bbr + fq)
+apply_daily_net_stack() {
+    if [ "$DAILY_NET_PROFILE" = "cubic_fq_codel" ]; then
+        apply_net_stack fq_codel "$DAILY_ALGO"
+    else
+        apply_net_stack fq "$BBR_ALGO"
+    fi
 }
 
 # CHT (Chunghwa Telecom) CGNAT / 464XLAT keepalive & MTU baseline (toggle: CHT_TUNE)
@@ -818,6 +907,9 @@ ORIG_NOTSENT_LOWAT="131072"
 ORIG_LIMIT_OUT="262144"
 
 apply_common_baseline() {
+    # Switch sd* I/O scheduler to adios FIRST (saving orig_io_sched), then probe ADIOS nodes
+    apply_io_sched_policy
+
     # Cache stock defaults BEFORE any game profile ever modifies them
     read_line /sys/devices/system/cpu/cpu0/core_ctl/min_cpus
     case "$_rl_out" in ""|*[!0-9]*) ;; *) ORIG_CPU0_MIN="$_rl_out" ;; esac
@@ -933,7 +1025,7 @@ apply_sleep_profile() {
     apply_adios_tuning 20000000 2000000
     w_uclamp background cpu.uclamp.max 15
     w_uclamp system-background cpu.uclamp.max 15
-    apply_net_stack fq_codel "$DAILY_ALGO"
+    apply_daily_net_stack
     w /proc/sys/net/ipv4/tcp_low_latency 0
     w /proc/sys/net/ipv4/tcp_ecn 2
     w /proc/sys/net/ipv4/tcp_autocorking 1
@@ -960,7 +1052,7 @@ apply_daily_profile() {
     case "$net_override" in
         weak_signal) apply_net_stack fq_codel "$WEAK_ALGO" ;;
         crowded)     apply_net_stack cake "$BBR_ALGO" ;;
-        *)           apply_net_stack fq_codel "$DAILY_ALGO" ;;
+        *)           apply_daily_net_stack ;;
     esac
     apply_cht_sysctls
     w /proc/sys/net/ipv4/tcp_ecn 2
@@ -1082,12 +1174,25 @@ write_status() {
         PANEL_STR="${_rl_out:-n/a}"
     fi
 
+    ZRAM_ACTIVE_ALGO="n/a"
+    if [ -r /sys/block/zram0/comp_algorithm ]; then
+        read_line /sys/block/zram0/comp_algorithm
+        ZRAM_ACTIVE_ALGO="$(extract_active_sched "$_rl_out")"
+    fi
+    ZRAM_INIT_STATUS="n/a"
+    if [ -r "$ZRAM_INIT_LOG" ]; then
+        _zr_line="$(sed -n 's/^zram_set=//p' "$ZRAM_INIT_LOG" 2>/dev/null | head -n 1)"
+        _zr_line="${_zr_line%$(printf '\r')}"
+        [ -n "$_zr_line" ] && ZRAM_INIT_STATUS="$_zr_line"
+    fi
+
     STATUS_TMP="${STATUS_FILE}.tmp"
     {
         echo "updated=$NOW"
         echo "version=2.2.0"
         echo "rom_type=$ROM_TYPE"
         echo "config_mode=$MODE"
+        echo "daily_net_profile=$DAILY_NET_PROFILE"
         echo "active_profile=$CURRENT_PROFILE"
         echo "reason=$CURRENT_REASON"
         echo "screen_on=$SCREEN_ON"
@@ -1102,7 +1207,11 @@ write_status() {
         echo "wifi_powersave=${LAST_WIFI_PS:-n/a}"
         echo "rfs_entries=$CUR_RFS"
         echo "io_sched=$IO_SCHED"
+        echo "io_sched_adios=$IO_SCHED_ADIOS"
         echo "adios_read_node=$ADIOS_READ_NODE"
+        echo "zram_algo=$ZRAM_ALGO"
+        echo "zram_active_algo=$ZRAM_ACTIVE_ALGO"
+        echo "zram_init_status=$ZRAM_INIT_STATUS"
         echo "core_min_cpus=${C0_MIN}/${C6_MIN}"
         echo "cpuidle_gov=$CUR_IDLE"
         echo "mglru_min_ttl_ms=$CUR_MGLRU"
@@ -1137,6 +1246,9 @@ TW_FLAG="none"
 reconcile_state() {
     force_apply="${1:-0}"
     load_config "$force_apply"
+    if [ "$force_apply" = "1" ] || [ "$CFG_CHANGED" = "1" ]; then
+        apply_io_sched_policy
+    fi
 
     if [ "$SCREEN_ON" = "0" ]; then
         if [ "$LAST_APPLIED_PROFILE" != "sleep" ] || [ "$force_apply" = "1" ]; then
@@ -1304,6 +1416,7 @@ TICK_WRITER_PID=""
 cleanup() {
     stop_ring_mapper
     charge_release
+    restore_io_sched
     apply_read_ahead "$ORIG_READ_AHEAD"
     w /proc/sys/vm/vfs_cache_pressure "$ORIG_VFS_CACHE_PRESSURE"
     if [ -n "$LOGCAT_WRITER_PID" ]; then

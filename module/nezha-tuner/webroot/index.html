@@ -74,13 +74,50 @@
       </div>
       <div class="row">
         <div class="row-info">
+          <div class="row-title">日常／息屏預設網路檔</div>
+          <div class="row-desc" id="desc-daily-net">預設 BBRv3+fq（無則退回 BBR），維持 Wi-Fi 省電不增加待機耗電</div>
+        </div>
+        <select id="cfg-DAILY_NET_PROFILE" class="select">
+          <option value="bbr3_fq" id="opt-daily-bbr">BBRv3+fq（預設）</option>
+          <option value="cubic_fq_codel">CUBIC+fq_codel（保守）</option>
+        </select>
+      </div>
+      <div class="row">
+        <div class="row-info">
           <div class="row-title">網路演算法覆寫</div>
-          <div class="row-desc" id="desc-net-rescue">日常 CUBIC+fq_codel、遊戲 BBR+fq（依核心實際偵測）；可手動切救援檔</div>
+          <div class="row-desc" id="desc-net-rescue">日常 BBR+fq、遊戲 BBR+fq（依核心實際偵測）；可手動切救援檔</div>
         </div>
         <select id="cfg-NET_RESCUE" class="select">
           <option value="auto">自動切換</option>
           <option value="weak_signal">弱訊號 (Westwood)</option>
           <option value="crowded" id="opt-crowded">擁擠場域 (BBR+CAKE)</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- I/O 排程與早期 ZRAM 預設 -->
+    <section class="card">
+      <div class="card-title">I/O 排程與 ZRAM 預設加速 <span id="tag-zram" class="pill">探測中</span></div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">自動切換 ADIOS 排程器</div>
+          <div class="row-desc">開機先備份原廠排程器至 orig_io_sched，切換至 adios 後啟用動態延遲調校；關閉或卸載自動還原</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="cfg-IO_SCHED_ADIOS" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row">
+        <div class="row-info">
+          <div class="row-title">開機早期 ZRAM 壓縮演算法</div>
+          <div class="row-desc" id="desc-zram">僅於 post-fs-data 且 disksize=0 時安全切換，絕不 swapoff（下次開機生效）</div>
+        </div>
+        <select id="cfg-ZRAM_ALGO" class="select">
+          <option value="lz4">LZ4（預設高速）</option>
+          <option value="lzo-rle">LZO-RLE</option>
+          <option value="zstd">ZSTD（高壓縮比）</option>
+          <option value="stock">維持原廠預設</option>
         </select>
       </div>
     </section>

@@ -32,6 +32,7 @@ fi
 
 cp -f "$MOD_SRC/module.prop" \
       "$MOD_SRC/customize.sh" \
+      "$MOD_SRC/post-fs-data.sh" \
       "$MOD_SRC/service.sh" \
       "$MOD_SRC/action.sh" \
       "$MOD_SRC/uninstall.sh" \
@@ -49,6 +50,7 @@ fi
 
 chmod 755 "$STAGE_DIR/bin/nezha_touchctl" \
           "$STAGE_DIR/customize.sh" \
+          "$STAGE_DIR/post-fs-data.sh" \
           "$STAGE_DIR/service.sh" \
           "$STAGE_DIR/action.sh" \
           "$STAGE_DIR/uninstall.sh" \

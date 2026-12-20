@@ -48,12 +48,15 @@ CHT_TUNE=1
 TW_APP_OPT=1
 TW_DOZE_WHITELIST=1
 GAME_AUTO_BYPASS=0
+DAILY_NET_PROFILE=bbr3_fq
+IO_SCHED_ADIOS=1
+ZRAM_ALGO=lz4
 EOF
     ui_print "- 已初始化統一設定檔: $CFG_DIR/config.env"
 fi
 
 # Upgrade path: append new v2.2.0 keys to an existing config.env
-for kv in CHT_TUNE=1 TW_APP_OPT=1 TW_DOZE_WHITELIST=1 GAME_AUTO_BYPASS=0; do
+for kv in CHT_TUNE=1 TW_APP_OPT=1 TW_DOZE_WHITELIST=1 GAME_AUTO_BYPASS=0 DAILY_NET_PROFILE=bbr3_fq IO_SCHED_ADIOS=1 ZRAM_ALGO=lz4; do
     if ! grep -q "^${kv%%=*}=" "$CFG_DIR/config.env" 2>/dev/null; then
         printf '%s\n' "$kv" >> "$CFG_DIR/config.env"
     fi
@@ -63,6 +66,7 @@ done
 printf '0\n' > "$CFG_DIR/boot_guard"
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
+set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755

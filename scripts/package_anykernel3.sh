@@ -195,6 +195,37 @@ if [[ -n "$SYMVERS" && -f "$SYMVERS" ]]; then
     echo "[ERROR] vendor_data_pad CRC is 0xa4519653 (unstable DWARF array size)! KBUILD_GENDWARFKSYMS_STABLE=1 did not take effect — stock vendor_dlkm will reject sched_walt.ko and panic at boot!" >&2
     exit 1
   fi
+
+  EXPECTED_CRC_FILE="$REPO_ROOT/configs/kmi_expected_crc.txt"
+  if [[ -f "$EXPECTED_CRC_FILE" ]]; then
+    echo "    Verifying expected KMI symbol CRCs from configs/kmi_expected_crc.txt..."
+    expected_checked=0
+    while IFS= read -r crc_line || [[ -n "$crc_line" ]]; do
+      crc_line="${crc_line%%#*}"
+      crc_line="${crc_line//$'\r'/}"
+      read -r exp_sym exp_crc extra <<<"$crc_line" || true
+      [[ -z "${exp_sym:-}" ]] && continue
+      if [[ -z "${exp_crc:-}" || -n "${extra:-}" ]]; then
+        echo "[ERROR] Malformed line in configs/kmi_expected_crc.txt: '${crc_line}' (expected: <symbol> <0xCRC>)" >&2
+        exit 1
+      fi
+      if [[ ! "$exp_crc" =~ ^0[xX][0-9a-fA-F]+$ ]]; then
+        echo "[ERROR] Invalid CRC format '${exp_crc}' for symbol '${exp_sym}' in configs/kmi_expected_crc.txt!" >&2
+        exit 1
+      fi
+      actual_crc="$(awk -v sym="$exp_sym" '$2 == sym { print $1; exit }' "$SYMVERS")"
+      if [[ -z "$actual_crc" ]]; then
+        echo "[ERROR] Expected KMI symbol '${exp_sym}' missing from ${SYMVERS_NAME}!" >&2
+        exit 1
+      fi
+      if [[ "${actual_crc,,}" != "${exp_crc,,}" ]]; then
+        echo "[ERROR] KMI CRC mismatch for '${exp_sym}': expected ${exp_crc}, got ${actual_crc} in ${SYMVERS_NAME}!" >&2
+        exit 1
+      fi
+      expected_checked=$((expected_checked + 1))
+    done < "$EXPECTED_CRC_FILE"
+    echo "    Expected KMI CRC check PASSED (${expected_checked} symbol(s))."
+  fi
 else
   echo "[ERROR] Neither vmlinux.symvers nor Module.symvers was generated in $OUT_DIR!" >&2
   exit 1

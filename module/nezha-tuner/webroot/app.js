@@ -12,11 +12,14 @@
     "CHT_TUNE",
     "TW_APP_OPT",
     "TW_DOZE_WHITELIST",
-    "GAME_AUTO_BYPASS"
+    "GAME_AUTO_BYPASS",
+    "IO_SCHED_ADIOS"
   ];
   const SELECT_ALLOWLIST = {
     MODE: ["auto", "game", "daily", "weak_signal", "crowded"],
+    DAILY_NET_PROFILE: ["bbr3_fq", "cubic_fq_codel"],
     NET_RESCUE: ["auto", "weak_signal", "crowded"],
+    ZRAM_ALGO: ["lz4", "lzo-rle", "zstd", "stock"],
     TOUCH_RATE: ["auto", "300", "eco"],
     TOUCH_EDGE: ["0", "1", "2", "3"],
     FOCUS_RING_MODE: ["off", "scroll", "volume", "brightness"],
@@ -109,13 +112,32 @@
     }
 
     const bbrAlgo = st.bbr_algo || "bbr";
+    const dailyProf = st.daily_net_profile || "bbr3_fq";
+    const dailyLabel = dailyProf === "cubic_fq_codel" ? "cubic+fq_codel" : `${bbrAlgo}+fq`;
+    const optDailyBbr = document.getElementById("opt-daily-bbr");
+    if (optDailyBbr) {
+      optDailyBbr.textContent = `${bbrAlgo}+fq（預設）`;
+    }
+    const dailyDesc = document.getElementById("desc-daily-net");
+    if (dailyDesc) {
+      dailyDesc.textContent = `預設 ${bbrAlgo}+fq（已偵測核心支援 ${bbrAlgo}），維持 Wi-Fi 省電不增加待機耗電`;
+    }
     const netDesc = document.getElementById("desc-net-rescue");
     if (netDesc) {
-      netDesc.textContent = `日常 cubic+fq_codel、遊戲 ${bbrAlgo}+fq（已偵測核心支援 ${bbrAlgo}）；可手動切救援檔`;
+      netDesc.textContent = `日常 ${dailyLabel}、遊戲 ${bbrAlgo}+fq（已偵測核心支援 ${bbrAlgo}）；可手動切救援檔`;
     }
     const optCrowded = document.getElementById("opt-crowded");
     if (optCrowded) {
       optCrowded.textContent = `擁擠場域 (${bbrAlgo}+CAKE)`;
+    }
+
+    const zramAct = st.zram_active_algo || "n/a";
+    const zramInit = st.zram_init_status || "n/a";
+    const zramOk = zramAct !== "n/a";
+    setPill("tag-zram", zramOk, `ZRAM: ${zramAct}`, "ZRAM 未偵測");
+    const zramDesc = document.getElementById("desc-zram");
+    if (zramDesc) {
+      zramDesc.textContent = `僅於 post-fs-data 且 disksize=0 時安全切換，絕不 swapoff（上次開機：${zramInit}）`;
     }
 
     const pstoreDetected = st.pstore_crash === "detected";
