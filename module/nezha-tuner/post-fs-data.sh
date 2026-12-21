@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Nezha SM8850 Adaptive Tuner v2.2.0 — Safe Early ZRAM Algorithm Selection (post-fs-data)
+# Nezha SM8850 Adaptive Tuner v2.3.0 — Safe Early ZRAM Algorithm Selection (post-fs-data)
 # Safety rules:
 #   - NEVER run swapoff
 #   - NEVER block, sleep, or loop during boot

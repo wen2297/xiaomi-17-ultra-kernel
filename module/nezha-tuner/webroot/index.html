@@ -3,105 +3,79 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>NezhaTuner v2.2 — Xiaomi 17 Ultra</title>
+  <title>NezhaTuner v2.3 — Xiaomi 17 Ultra</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <header class="topbar">
     <div>
-      <h1>NezhaTuner <span class="badge">v2.2</span></h1>
-      <p class="subtitle">Xiaomi 17 Ultra (nezha / SM8850) 事件驅動控制與實機體檢面板</p>
+      <h1>NezhaTuner <span class="badge">v2.3</span></h1>
+      <p class="subtitle">Xiaomi 17 Ultra (nezha / SM8850) 輕量級一次性硬體與網路控制面板</p>
     </div>
     <button id="btn-refresh" class="icon-btn" title="重新整理狀態">↻ 刷新</button>
   </header>
 
   <main class="container">
-    <!-- 即時狀態儀表 -->
+    <!-- 精簡狀態儀表 -->
     <section class="card">
-      <div class="card-title">即時核心與實機體檢儀表 <span id="st-pstore" class="pill ok">pstore 正常</span></div>
+      <div class="card-title">即時體檢摘要 <span id="st-pstore" class="pill ok">pstore 正常</span></div>
       <div class="metrics-grid">
         <div class="metric">
-          <span class="m-label">電池溫度</span>
-          <span id="st-temp" class="m-value">-- °C</span>
-        </div>
-        <div class="metric">
-          <span class="m-label">網路擁塞控制 / Wi-Fi 省電</span>
-          <span id="st-tcp" class="m-value small">--</span>
-        </div>
-        <div class="metric">
-          <span class="m-label">作用網卡 / 實際演算法</span>
+          <span class="m-label">作用網卡 / 擁塞控制</span>
           <span id="st-net" class="m-value small">--</span>
         </div>
         <div class="metric">
-          <span class="m-label">電池電流 / 供電模式</span>
-          <span id="st-current" class="m-value small">--</span>
-        </div>
-        <div class="metric">
-          <span class="m-label">目前檔位 / 核心鎖定</span>
-          <span id="st-profile" class="m-value small">--</span>
-        </div>
-        <div class="metric">
-          <span class="m-label">I/O 排程 / ADIOS 節點</span>
+          <span class="m-label">I/O 排程 / ADIOS</span>
           <span id="st-io" class="m-value small">--</span>
         </div>
         <div class="metric">
-          <span class="m-label">UFS 4.1 控制器</span>
-          <span id="st-ufs" class="m-value small">--</span>
+          <span class="m-label">ZRAM 演算法 / 早期紀錄</span>
+          <span id="st-zram" class="m-value small">--</span>
         </div>
         <div class="metric">
-          <span class="m-label">大師變焦環 / 防死機看門狗</span>
-          <span id="st-ring-guard" class="m-value small">--</span>
+          <span class="m-label">觸控 / mi_disp 顯示</span>
+          <span id="st-hw" class="m-value small">--</span>
+        </div>
+        <div class="metric">
+          <span class="m-label">大師變焦環 / 監聽器</span>
+          <span id="st-ring" class="m-value small">--</span>
+        </div>
+        <div class="metric">
+          <span class="m-label">開機熔斷看門狗</span>
+          <span id="st-guard" class="m-value small">--</span>
         </div>
       </div>
-      <div id="st-meta" class="meta-line">ROM: -- · cpuidle: -- · MGLRU: -- · RFS: -- · 觸控: --</div>
+      <div id="st-meta" class="meta-line">更新時間: -- · keepalive: -- · 偵測 BBR: --</div>
     </section>
 
-    <!-- 運作模式與網路救援檔 -->
+    <!-- 一次性網路、I/O 與早期 ZRAM -->
     <section class="card">
-      <div class="card-title">運作模式與網路救援檔</div>
+      <div class="card-title">網路、I/O 排程與早期 ZRAM <span id="tag-iface" class="pill">探測中</span></div>
       <div class="row">
         <div class="row-info">
-          <div class="row-title">全域調度模式</div>
-          <div class="row-desc">事件驅動自動感知前景 App，交還高通 Perf HAL / ADPF</div>
-        </div>
-        <select id="cfg-MODE" class="select">
-          <option value="auto">自動 (事件驅動)</option>
-          <option value="game">強制遊戲</option>
-          <option value="daily">強制日常</option>
-          <option value="weak_signal">弱訊號救援 (Westwood)</option>
-          <option value="crowded">擁擠基地台 (CAKE)</option>
-        </select>
-      </div>
-      <div class="row">
-        <div class="row-info">
-          <div class="row-title">日常／息屏預設網路檔</div>
-          <div class="row-desc" id="desc-daily-net">預設 BBRv3+fq（無則退回 BBR），維持 Wi-Fi 省電不增加待機耗電</div>
+          <div class="row-title">日常網路預設檔</div>
+          <div class="row-desc" id="desc-daily-net">一次性套用 TCP 擁塞控制與預設網卡 qdisc（不動 IMS）</div>
         </div>
         <select id="cfg-DAILY_NET_PROFILE" class="select">
           <option value="bbr3_fq" id="opt-daily-bbr">BBRv3+fq（預設）</option>
-          <option value="cubic_fq_codel">CUBIC+fq_codel（保守）</option>
+          <option value="cubic_fq_codel">CUBIC+fq_codel</option>
+          <option value="stock">系統原廠預設</option>
         </select>
       </div>
       <div class="row">
         <div class="row-info">
-          <div class="row-title">網路演算法覆寫</div>
-          <div class="row-desc" id="desc-net-rescue">日常 BBR+fq、遊戲 BBR+fq（依核心實際偵測）；可手動切救援檔</div>
+          <div class="row-title">中華電信 CGNAT / 464XLAT 優化</div>
+          <div class="row-desc" id="desc-cht">一次性設定 keepalive 240s、MTU probing、ECN=2、slow_start=0</div>
         </div>
-        <select id="cfg-NET_RESCUE" class="select">
-          <option value="auto">自動切換</option>
-          <option value="weak_signal">弱訊號 (Westwood)</option>
-          <option value="crowded" id="opt-crowded">擁擠場域 (BBR+CAKE)</option>
-        </select>
+        <label class="switch">
+          <input type="checkbox" id="cfg-CHT_TUNE" />
+          <span class="slider"></span>
+        </label>
       </div>
-    </section>
-
-    <!-- I/O 排程與早期 ZRAM 預設 -->
-    <section class="card">
-      <div class="card-title">I/O 排程與 ZRAM 預設加速 <span id="tag-zram" class="pill">探測中</span></div>
       <div class="row">
         <div class="row-info">
-          <div class="row-title">自動切換 ADIOS 排程器</div>
-          <div class="row-desc">開機先備份原廠排程器至 orig_io_sched，切換至 adios 後啟用動態延遲調校；關閉或卸載自動還原</div>
+          <div class="row-title">切換 ADIOS I/O 排程器</div>
+          <div class="row-desc">切換前備份原廠排程器至 orig_io_sched；關閉或卸載時自動還原</div>
         </div>
         <label class="switch">
           <input type="checkbox" id="cfg-IO_SCHED_ADIOS" />
@@ -110,8 +84,8 @@
       </div>
       <div class="row">
         <div class="row-info">
-          <div class="row-title">開機早期 ZRAM 壓縮演算法</div>
-          <div class="row-desc" id="desc-zram">僅於 post-fs-data 且 disksize=0 時安全切換，絕不 swapoff（下次開機生效）</div>
+          <div class="row-title">ZRAM 壓縮演算法 <span id="tag-zram" class="pill">探測中</span></div>
+          <div class="row-desc" id="desc-zram">需重開機且於系統掛載前寫入（post-fs-data 且 disksize=0，絕不 swapoff）</div>
         </div>
         <select id="cfg-ZRAM_ALGO" class="select">
           <option value="lz4">LZ4（預設高速）</option>
@@ -122,48 +96,13 @@
       </div>
     </section>
 
-    <!-- 中華電信 4G/5G 與台灣 App 優化 -->
-    <section class="card">
-      <div class="card-title">台灣網路與 App 優化 <span id="tag-iface" class="pill">探測中</span></div>
-      <div class="row">
-        <div class="row-info">
-          <div class="row-title">中華電信 4G/5G 優化</div>
-          <div class="row-desc" id="desc-cht">CGNAT keepalive 240s、464XLAT MTU probing；僅作用於目前預設網卡，不動 IMS</div>
-        </div>
-        <label class="switch">
-          <input type="checkbox" id="cfg-CHT_TUNE" />
-          <span class="slider"></span>
-        </label>
-      </div>
-      <div class="row">
-        <div class="row-info">
-          <div class="row-title">台灣常用 App 優化</div>
-          <div class="row-desc">LINE/蝦皮/外送/交通等前景保留記憶體 (MGLRU 2000ms)；金融 App 僅網路低延遲</div>
-        </div>
-        <label class="switch">
-          <input type="checkbox" id="cfg-TW_APP_OPT" />
-          <span class="slider"></span>
-        </label>
-      </div>
-      <div class="row">
-        <div class="row-info">
-          <div class="row-title">LINE Doze 白名單</div>
-          <div class="row-desc">開機 60 秒看門狗通過後加入 deviceidle 白名單，推播不延遲</div>
-        </div>
-        <label class="switch">
-          <input type="checkbox" id="cfg-TW_DOZE_WHITELIST" />
-          <span class="slider"></span>
-        </label>
-      </div>
-    </section>
-
-    <!-- 觸控硬體控制 (nezha-w-oss 校準) -->
+    <!-- 觸控硬體控制 -->
     <section class="card">
       <div class="card-title">觸控控制（nezha-w-oss Synaptics TCM 校準）</div>
       <div class="row">
         <div class="row-info">
-          <div class="row-title">300 Hz 採樣率模式</div>
-          <div class="row-desc">Game Turbo 啟動時自動退讓避免衝突</div>
+          <div class="row-title">採樣率模式</div>
+          <div class="row-desc">偵測到 Game Turbo 啟用時自動退讓避免衝突</div>
         </div>
         <select id="cfg-TOUCH_RATE" class="select">
           <option value="auto">自動動態</option>
@@ -195,13 +134,13 @@
       </div>
     </section>
 
-    <!-- TCL M10 顯示與 mi_disp 控制 -->
-    <section class="card" id="sec-display">
+    <!-- TCL M10 顯示控制 -->
+    <section class="card">
       <div class="card-title">TCL M10 螢幕顯示（mi_disp）<span id="tag-disp" class="pill">探測中</span></div>
       <div class="row">
         <div class="row-info">
           <div class="row-title">戶外 HBM 激發亮度</div>
-          <div class="row-desc">電池超過 42 °C 自動安全降回保護</div>
+          <div class="row-desc">純手動控制，請留意溫度與螢幕烙印</div>
         </div>
         <label class="switch">
           <input type="checkbox" id="cfg-DISP_HBM" />
@@ -230,13 +169,13 @@
       </div>
     </section>
 
-    <!-- 大師變焦環與電池充電保護 -->
+    <!-- 徠卡大師變焦環 -->
     <section class="card">
-      <div class="card-title">徠卡大師變焦環 & 充電保護</div>
-      <div class="row" id="row-ring">
+      <div class="card-title">徠卡大師變焦環 <span id="tag-ring" class="pill">探測中</span></div>
+      <div class="row">
         <div class="row-info">
-          <div class="row-title">變焦環全域映射 <span id="tag-ring" class="pill">探測中</span></div>
-          <div class="row-desc">進入小米相機自動還原原廠無段變焦</div>
+          <div class="row-title">變焦環全域映射</div>
+          <div class="row-desc">設為關閉時不啟動任何背景行程</div>
         </div>
         <select id="cfg-FOCUS_RING_MODE" class="select">
           <option value="off">關閉（原廠）</option>
@@ -245,42 +184,20 @@
           <option value="brightness">亮度調節</option>
         </select>
       </div>
-      <div class="row" id="row-charge-limit">
+      <div class="row">
         <div class="row-info">
-          <div class="row-title">充電上限保護 <span id="tag-charge" class="pill">探測中</span></div>
-          <div class="row-desc">達到上限暫停充電，低於上限 3% 自動恢復</div>
-        </div>
-        <select id="cfg-CHARGE_LIMIT" class="select">
-          <option value="0">關閉（100%）</option>
-          <option value="80">80% 保護</option>
-          <option value="85">85% 保護</option>
-          <option value="90">90% 保護</option>
-        </select>
-      </div>
-      <div class="row" id="row-charge-bypass">
-        <div class="row-info">
-          <div class="row-title">旁路供電（遊戲直供）</div>
-          <div class="row-desc">暫停電池充電電流 (小米 Surge MCA 真旁路 0 mA)，減少邊充邊玩發熱</div>
+          <div class="row-title">進入相機自動暫停映射</div>
+          <div class="row-desc">開啟小米相機時暫停變焦環映射，退出後自動恢復</div>
         </div>
         <label class="switch">
-          <input type="checkbox" id="cfg-CHARGE_BYPASS" />
-          <span class="slider"></span>
-        </label>
-      </div>
-      <div class="row" id="row-game-bypass">
-        <div class="row-info">
-          <div class="row-title">遊戲插線自動旁路供電</div>
-          <div class="row-desc">前景為遊戲（如全明星街球派對）且插線時自動旁路；離開遊戲或拔線自動恢復充電</div>
-        </div>
-        <label class="switch">
-          <input type="checkbox" id="cfg-GAME_AUTO_BYPASS" />
+          <input type="checkbox" id="cfg-RING_CAMERA_RELEASE" />
           <span class="slider"></span>
         </label>
       </div>
     </section>
   </main>
 
-  <div id="toast" class="toast">已套用並即時重載</div>
+  <div id="toast" class="toast">已套用並即時生效</div>
   <script src="app.js"></script>
 </body>
 </html>

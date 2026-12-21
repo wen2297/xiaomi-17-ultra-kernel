@@ -1,6 +1,6 @@
 id=nezha_tuner
-name=Nezha SM8850 Adaptive Tuner v2.2 (Event-Driven + WebUI)
-version=v2.2.0
-versionCode=220
+name=Nezha SM8850 Adaptive Tuner v2.3 (Lightweight + WebUI)
+version=v2.3.0
+versionCode=230
 author=wen2297
-description=Xiaomi 17 Ultra (nezha / SM8850) 雙系統 FIFO 事件驅動調教 + KernelSU WebUI 實機體檢面板：中華電信 4G/5G CGNAT 優化、台灣常用 App/遊戲分級、MCA 真旁路充電保護、KMI-Safe 原生 BBR/RFS、ADIOS 3 動態延遲、UFS 4.1 息屏 1.5ms 激進休眠與 VM 批次寫回、MGLRU 記憶體適配、nezha-w-oss 校準 300Hz 觸控/濕手/防誤觸、mi_disp HBM/CABC/DC、變焦環全域映射、充電上限回充修復與開機熔斷看門狗。
+description=Xiaomi 17 Ultra (nezha / SM8850) 輕量級一次性硬體與網路調教模組 + WebUI：nezha-w-oss 觸控 (300Hz/濕手/防誤觸)、mi_disp 手動 HBM/CABC/DC、徠卡變焦環映射、一次性 BBRv3+fq / 中華電信優化 / ADIOS 排程切換、post-fs-data 安全早期 ZRAM LZ4 與開機熔斷看門狗（無充電控制、零背景輪詢）。

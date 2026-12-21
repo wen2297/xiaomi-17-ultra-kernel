@@ -52,6 +52,9 @@ verify_dot_config() {
     CONFIG_NET_SCH_FQ_PIE=y \
     CONFIG_NET_SCH_CAKE=y \
     CONFIG_DEFAULT_FQ_CODEL=y \
+    CONFIG_EROFS_FS=y \
+    CONFIG_EROFS_FS_ZIP=y \
+    CONFIG_EROFS_FS_ZIP_LZ4HC=y \
     CONFIG_LRU_GEN_ENABLED=y; do
     grep -Fxq "$cfg" "$dot_config" || { echo "[ERROR] Mandatory option $cfg missing in .config!" >&2; exit 1; }
   done
@@ -203,14 +206,20 @@ if [[ -n "$SYMVERS" && -f "$SYMVERS" ]]; then
     while IFS= read -r crc_line || [[ -n "$crc_line" ]]; do
       crc_line="${crc_line%%#*}"
       crc_line="${crc_line//$'\r'/}"
-      read -r exp_sym exp_crc extra <<<"$crc_line" || true
-      [[ -z "${exp_sym:-}" ]] && continue
-      if [[ -z "${exp_crc:-}" || -n "${extra:-}" ]]; then
-        echo "[ERROR] Malformed line in configs/kmi_expected_crc.txt: '${crc_line}' (expected: <symbol> <0xCRC>)" >&2
+      read -r col1 col2 extra <<<"$crc_line" || true
+      [[ -z "${col1:-}" ]] && continue
+      if [[ -z "${col2:-}" || -n "${extra:-}" ]]; then
+        echo "[ERROR] Malformed line in configs/kmi_expected_crc.txt: '${crc_line}' (expected: <0xCRC> <symbol>)" >&2
         exit 1
       fi
-      if [[ ! "$exp_crc" =~ ^0[xX][0-9a-fA-F]+$ ]]; then
-        echo "[ERROR] Invalid CRC format '${exp_crc}' for symbol '${exp_sym}' in configs/kmi_expected_crc.txt!" >&2
+      if [[ "$col1" =~ ^0[xX][0-9a-fA-F]+$ ]]; then
+        exp_crc="$col1"
+        exp_sym="$col2"
+      elif [[ "$col2" =~ ^0[xX][0-9a-fA-F]+$ ]]; then
+        exp_sym="$col1"
+        exp_crc="$col2"
+      else
+        echo "[ERROR] Invalid CRC format in configs/kmi_expected_crc.txt line '${crc_line}' (expected: <0xCRC> <symbol>)!" >&2
         exit 1
       fi
       actual_crc="$(awk -v sym="$exp_sym" '$2 == sym { print $1; exit }' "$SYMVERS")"
@@ -302,7 +311,7 @@ Feature Flags:
   - KMI-Safe Tuning: CC_OPTIMIZE_FOR_PERFORMANCE (-O2), CPU_IDLE_GOV_TEO, WQ_WATCHDOG=n, PID_IN_CONTEXTIDR=n
   - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
   - LZ4 / ZSTD Patches: ${LZ4_ZSTD_ENABLE}
-  - Companion Module (install separately in KernelSU/APatch/Magisk Manager): NezhaTuner-SM8850-KSU.zip v2.2.0
+  - Companion Module (install separately in KernelSU/APatch/Magisk Manager): NezhaTuner-SM8850-KSU.zip v2.3.0
 Build Time: ${BUILD_TIME}
 EOF
 

@@ -109,7 +109,7 @@ jobs:
           echo "CCACHE_BIN=${CCACHE_BIN}" >> "$GITHUB_ENV"
           echo "CCACHE_FLAVOR=${CCACHE_FLAVOR}" >> "$GITHUB_ENV"
 
-      - name: Build Nezha SM8850 Adaptive Tuner v2.2.0 (FIFO Event-Driven + WebUI)
+      - name: Build Nezha SM8850 Adaptive Tuner v2.3.0 (Lightweight + WebUI)
         run: |
           chmod +x scripts/*.sh
           scripts/build_tuner_module.sh "$GITHUB_WORKSPACE/dist"
@@ -431,7 +431,7 @@ jobs:
           name: nezha-dist
           path: release_dist
 
-      - name: Create GitHub Release (No-KSU Pure Boot + NezhaTuner v2.2.0)
+      - name: Create GitHub Release (No-KSU Pure Boot + NezhaTuner v2.3.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -463,24 +463,24 @@ jobs:
           cat SHA256SUMS
 
           TAG="nezha-${KMI_LABEL}-${BASE_VER}-noksu-$(date +'%Y%m%d-%H%M')"
-          RELEASE_TITLE="Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | No-KSU Minimal GKI + Tuner v2.2.0"
+          RELEASE_TITLE="Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | No-KSU Minimal GKI + Tuner v2.3.0"
 
           cat > RELEASE_NOTES.md <<EOF
           ## ${RELEASE_TITLE}
 
           - **基礎來源**：\`cctv18/android_gki_kernel_common\`（\`${{ inputs.kernel_branch }}\` / \`${KERNEL_RELEASE}\` / **${KMI_LABEL}**）
           - **Root 模式**：**No-KSU (Pure Boot)** — 保留您裝置 \`init_boot\` 既有 Root（KernelSU LKM / Magisk / APatch），避免雙重鉤子衝突，專為 \`magiskboot\` 重打包或原版 Kernel Flasher 設計。
-          - **ABI / KMI 一致性**：嚴格保持原生 \`LTO=none\` + \`GENDWARFKSYMS --stable\` + \`DWARF5\` + \`RFKILL=m\` + \`ZRAM=m\`，使 100% 符號 CRC 與原廠 \`vendor_dlkm\` / \`system_dlkm\` 完全相符。
+          - **ABI / KMI 一致性**：嚴格保持原生 \`LTO=none\` + \`GENDWARFKSYMS --stable\` + \`DWARF5\` + \`RFKILL=m\` + \`ZRAM=m\` + \`EROFS_FS_ZIP_LZ4HC=y\`，使 100% 符號 CRC 與原廠 \`vendor_dlkm\` / \`system_dlkm\` 完全相符。
           - **功能開關**：\`BBRv3=${BBRV3_ENABLE:-false}\`（零 ABI 變動 \`tcp_bbr3\`、預設維持 \`cubic\`）、\`ADIOS=${ADIOS_EFFECTIVE:-false}\`、\`LZ4/ZSTD=${LZ4_ZSTD_ENABLE:-false}\` + 原生 \`cubic\`/\`bbr\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`fq_pie\`/\`cake\` + \`MGLRU\` + \`WQ_WATCHDOG=n\` / \`PID_IN_CONTEXTIDR=n\` + 小米 SM8850 必要 DRM 修復。
           - **多層防死機驗證**：
-            1. **第 1 層**：Image 二進位/大小檢查 + \`LTO_NONE\` / \`GENDWARFKSYMS --stable\` / \`MODVERSIONS\` / \`vmlinux.symvers\`（\`vendor_data_pad\` ABI CRC）驗證。
+            1. **第 1 層**：Image 二進位/大小檢查 + \`LTO_NONE\` / \`GENDWARFKSYMS --stable\` / \`MODVERSIONS\` / \`EROFS_FS_ZIP_LZ4HC\` / \`vmlinux.symvers\`（\`vendor_data_pad\` ABI CRC 與選用 \`configs/kmi_expected_crc.txt\`）驗證。
             2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`cubic/bbr/westwood\`、啟用時驗證 \`bbr3\` 動態切換與零 Panic/Oops）。
             3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + 嚴格 \`boot\`-only（\`split_boot; flash_boot;\`，絕不碰觸 \`init_boot\`、\`vbmeta\` 或 \`ramdisk\`），刷前自動備份目標 \`boot\` 分區至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`。
-            4. **第 4 層**：\`NezhaTuner v2.2.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動停用並釋放 MCA 投票）。
+            4. **第 4 層**：\`NezhaTuner v2.3.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動停用並釋放舊 MCA 投票）。
 
           ### 安裝與使用方式
           - **刷入核心（推薦）**：建議於電腦端以 \`magiskboot\` 將隨附的原始 \`Image\` 重打包進對應版本的原廠 \`boot.img\`，或使用原版 Kernel Flasher（亦可透過 Horizon Kernel Flasher）刷入 \`AnyKernel3-*.zip\`。
-          - **配套調教模組（完整保留暗色 WebUI）**：於 Root 管理器內獨立安裝 **\`NezhaTuner-SM8850-KSU.zip\`**，支援中華電信（弱訊號 \`westwood\` / 擁擠 \`cake+bbr3\`（無則退回 \`bbr\`）/ 遊戲 \`fq+bbr3\`）、Wi-Fi 省電、300 Hz 觸控／濕手／防誤觸、TCL M10 \`mi_disp\` HBM/CABC/DC、大師變焦環全域映射與充電上限保護。
+          - **配套輕量調教模組（零輪詢 + 暗色 WebUI）**：於 Root 管理器內獨立安裝 **\`NezhaTuner-SM8850-KSU.zip\`**，採 12 鍵一次性套用即退出架構，保留 300 Hz 觸控／濕手／防誤觸、TCL M10 \`mi_disp\` 手動 HBM/CABC/DC、徠卡變焦環全域映射（進相機自動暫停）、一次性 \`bbr3+fq\`（無則退回 \`bbr\`）／中華電信 CGNAT 優化、\`adios\` 排程切換與 \`post-fs-data.sh\` 安全早期 ZRAM \`lz4\`（無充電控制、無背景輪詢）。
 
           ### SHA256 校驗
           \`\`\`text
