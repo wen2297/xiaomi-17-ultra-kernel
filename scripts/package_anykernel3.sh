@@ -54,7 +54,7 @@ verify_dot_config() {
     CONFIG_DEFAULT_FQ_CODEL=y \
     CONFIG_EROFS_FS=y \
     CONFIG_EROFS_FS_ZIP=y \
-    CONFIG_EROFS_FS_ZIP_LZ4HC=y \
+    CONFIG_LZ4_DECOMPRESS=y \
     CONFIG_LRU_GEN_ENABLED=y; do
     grep -Fxq "$cfg" "$dot_config" || { echo "[ERROR] Mandatory option $cfg missing in .config!" >&2; exit 1; }
   done
