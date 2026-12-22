@@ -234,6 +234,8 @@ if [[ -n "$SYMVERS" && -f "$SYMVERS" ]]; then
       expected_checked=$((expected_checked + 1))
     done < "$EXPECTED_CRC_FILE"
     echo "    Expected KMI CRC check PASSED (${expected_checked} symbol(s))."
+  else
+    echo "    [INFO] Optional configs/kmi_expected_crc.txt not found; skipping pinned CRC comparison."
   fi
 else
   echo "[ERROR] Neither vmlinux.symvers nor Module.symvers was generated in $OUT_DIR!" >&2
@@ -311,7 +313,7 @@ Feature Flags:
   - KMI-Safe Tuning: CC_OPTIMIZE_FOR_PERFORMANCE (-O2), CPU_IDLE_GOV_TEO, WQ_WATCHDOG=n, PID_IN_CONTEXTIDR=n
   - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
   - LZ4 / ZSTD Patches: ${LZ4_ZSTD_ENABLE}
-  - Companion Module (install separately in KernelSU/APatch/Magisk Manager): NezhaTuner-SM8850-KSU.zip v2.3.0
+  - Userspace Control: Pure Kernel — controlled by NezhaControl ROM
 Build Time: ${BUILD_TIME}
 EOF
 

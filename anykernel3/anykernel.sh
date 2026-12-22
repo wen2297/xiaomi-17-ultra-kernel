@@ -95,4 +95,4 @@ split_boot;
 flash_boot;
 ## end boot install
 
-ui_print "Flash complete! Please install NezhaTuner-SM8850-KSU.zip separately in KernelSU/APatch/Magisk Manager.";
+ui_print "Flash complete! Pure boot-only kernel installed (userspace controlled by NezhaControl ROM).";

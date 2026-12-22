@@ -22,10 +22,10 @@ on:
         type: boolean
         default: true
       adios_enable:
-        description: '啟用 ADIOS I/O 排程器（首次驗證開機建議保持關閉）'
+        description: '啟用 ADIOS I/O 排程器（自動偵測分支是否支援）'
         required: true
         type: boolean
-        default: false
+        default: true
       lz4_zstd_enable:
         description: '啟用 cctv18 6.12 版 LZ4 1.10.0 + ZSTD 1.5.7 補丁（首次驗證開機建議保持關閉）'
         required: true
@@ -58,7 +58,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends shellcheck
           shellcheck -x -S warning scripts/*.sh
-          shellcheck -S warning module/nezha-tuner/post-fs-data.sh module/nezha-tuner/service.sh module/nezha-tuner/action.sh module/nezha-tuner/customize.sh module/nezha-tuner/uninstall.sh module/nezha-tuner/nezha-tunerd.sh
 
   build:
     name: Build cctv18 GKI (No-KSU Pure Boot)
@@ -109,15 +108,11 @@ jobs:
           echo "CCACHE_BIN=${CCACHE_BIN}" >> "$GITHUB_ENV"
           echo "CCACHE_FLAVOR=${CCACHE_FLAVOR}" >> "$GITHUB_ENV"
 
-      - name: Build Nezha SM8850 Adaptive Tuner v2.3.0 (Lightweight + WebUI)
-        run: |
-          chmod +x scripts/*.sh
-          scripts/build_tuner_module.sh "$GITHUB_WORKSPACE/dist"
-
       - name: Pre-Flight validate inputs & configure ccache
         env:
           KERNEL_SUFFIX: ${{ inputs.kernel_suffix }}
         run: |
+          chmod +x scripts/*.sh
           if [[ ! "$KERNEL_SUFFIX" =~ ^[a-zA-Z0-9._-]+$ ]]; then
             echo "[ERROR] Invalid kernel_suffix '${KERNEL_SUFFIX}' (allowed: ^[a-zA-Z0-9._-]+$)." >&2
             exit 1
@@ -410,7 +405,6 @@ jobs:
           path: |
             dist/AnyKernel3-*.zip
             dist/Image
-            dist/NezhaTuner-SM8850-KSU.zip
             dist/BUILD_INFO.txt
             dist/kernel.config
             dist/qemu-boot.log
@@ -431,7 +425,7 @@ jobs:
           name: nezha-dist
           path: release_dist
 
-      - name: Create GitHub Release (No-KSU Pure Boot + NezhaTuner v2.3.0)
+      - name: Create GitHub Release (No-KSU Pure Boot Kernel)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -459,28 +453,27 @@ jobs:
             exit 1
           fi
 
-          sha256sum AnyKernel3-*.zip Image NezhaTuner-SM8850-KSU.zip BUILD_INFO.txt > SHA256SUMS
+          sha256sum AnyKernel3-*.zip Image BUILD_INFO.txt > SHA256SUMS
           cat SHA256SUMS
 
           TAG="nezha-${KMI_LABEL}-${BASE_VER}-noksu-$(date +'%Y%m%d-%H%M')"
-          RELEASE_TITLE="Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | No-KSU Minimal GKI + Tuner v2.3.0"
+          RELEASE_TITLE="Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | No-KSU Pure GKI Kernel"
 
           cat > RELEASE_NOTES.md <<EOF
           ## ${RELEASE_TITLE}
 
           - **基礎來源**：\`cctv18/android_gki_kernel_common\`（\`${{ inputs.kernel_branch }}\` / \`${KERNEL_RELEASE}\` / **${KMI_LABEL}**）
-          - **Root 模式**：**No-KSU (Pure Boot)** — 保留您裝置 \`init_boot\` 既有 Root（KernelSU LKM / Magisk / APatch），避免雙重鉤子衝突，專為 \`magiskboot\` 重打包或原版 Kernel Flasher 設計。
+          - **Root 模式**：**No-KSU (Pure Boot)** — 保留您裝置 \`init_boot\` 既有 Root（KernelSU LKM / Magisk / APatch），避免雙重鉤子衝突；本倉庫僅產出純淨內核，使用者空間統一由 **\`NezhaControl\` ROM** 端接管。
           - **ABI / KMI 一致性**：嚴格保持原生 \`LTO=none\` + \`GENDWARFKSYMS --stable\` + \`DWARF5\` + \`RFKILL=m\` + \`ZRAM=m\` + \`EROFS_FS_ZIP_LZ4HC=y\`，使 100% 符號 CRC 與原廠 \`vendor_dlkm\` / \`system_dlkm\` 完全相符。
           - **功能開關**：\`BBRv3=${BBRV3_ENABLE:-false}\`（零 ABI 變動 \`tcp_bbr3\`、預設維持 \`cubic\`）、\`ADIOS=${ADIOS_EFFECTIVE:-false}\`、\`LZ4/ZSTD=${LZ4_ZSTD_ENABLE:-false}\` + 原生 \`cubic\`/\`bbr\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`fq_pie\`/\`cake\` + \`MGLRU\` + \`WQ_WATCHDOG=n\` / \`PID_IN_CONTEXTIDR=n\` + 小米 SM8850 必要 DRM 修復。
-          - **多層防死機驗證**：
+          - **三層防死機驗證**：
             1. **第 1 層**：Image 二進位/大小檢查 + \`LTO_NONE\` / \`GENDWARFKSYMS --stable\` / \`MODVERSIONS\` / \`EROFS_FS_ZIP_LZ4HC\` / \`vmlinux.symvers\`（\`vendor_data_pad\` ABI CRC 與選用 \`configs/kmi_expected_crc.txt\`）驗證。
             2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`cubic/bbr/westwood\`、啟用時驗證 \`bbr3\` 動態切換與零 Panic/Oops）。
             3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + 嚴格 \`boot\`-only（\`split_boot; flash_boot;\`，絕不碰觸 \`init_boot\`、\`vbmeta\` 或 \`ramdisk\`），刷前自動備份目標 \`boot\` 分區至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`。
-            4. **第 4 層**：\`NezhaTuner v2.3.0\` 開機循環熔斷看門狗（連續 2 次未撐過 60 秒自動停用並釋放舊 MCA 投票）。
 
-          ### 安裝與使用方式
-          - **刷入核心（推薦）**：建議於電腦端以 \`magiskboot\` 將隨附的原始 \`Image\` 重打包進對應版本的原廠 \`boot.img\`，或使用原版 Kernel Flasher（亦可透過 Horizon Kernel Flasher）刷入 \`AnyKernel3-*.zip\`。
-          - **配套輕量調教模組（零輪詢 + 暗色 WebUI）**：於 Root 管理器內獨立安裝 **\`NezhaTuner-SM8850-KSU.zip\`**，採 12 鍵一次性套用即退出架構，保留 300 Hz 觸控／濕手／防誤觸、TCL M10 \`mi_disp\` 手動 HBM/CABC/DC、徠卡變焦環全域映射（進相機自動暫停）、一次性 \`bbr3+fq\`（無則退回 \`bbr\`）／中華電信 CGNAT 優化、\`adios\` 排程切換與 \`post-fs-data.sh\` 安全早期 ZRAM \`lz4\`（無充電控制、無背景輪詢）。
+          ### 刷入方式
+          - **推薦**：於電腦端以 \`magiskboot\` 將隨附的原始 \`Image\` 重打包進對應版本的原廠 \`boot.img\` 後刷入。
+          - **備選**：使用原版 Kernel Flasher 刷入 \`AnyKernel3-*.zip\`（僅替換 \`boot\` 分區，保留 \`init_boot\` 既有 Root）。
 
           ### SHA256 校驗
           \`\`\`text
@@ -493,7 +486,6 @@ jobs:
             --target "${{ github.sha }}" \
             AnyKernel3-*.zip \
             Image \
-            NezhaTuner-SM8850-KSU.zip \
             BUILD_INFO.txt \
             SHA256SUMS \
             --title "${RELEASE_TITLE}" \

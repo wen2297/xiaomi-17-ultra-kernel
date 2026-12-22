@@ -1,6 +1,0 @@
-id=nezha_tuner
-name=Nezha SM8850 Adaptive Tuner v2.3 (Lightweight + WebUI)
-version=v2.3.0
-versionCode=230
-author=wen2297
-description=Xiaomi 17 Ultra (nezha / SM8850) 輕量級一次性硬體與網路調教模組 + WebUI：nezha-w-oss 觸控 (300Hz/濕手/防誤觸)、mi_disp 手動 HBM/CABC/DC、徠卡變焦環映射、一次性 BBRv3+fq / 中華電信優化 / ADIOS 排程切換、post-fs-data 安全早期 ZRAM LZ4 與開機熔斷看門狗（無充電控制、零背景輪詢）。
