@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       kernel_branch:
-        description: 'GKI android16-6.12 分支（預設 2026-03 = 6.12.69 KMI6-HyperOS4；2025-06 = 6.12.23 供 HyperOS 3）'
+        description: 'GKI android16-6.12 分支（預設 2026-03 = 6.12.69+ KMI6-HyperOS4；2025-06 = 6.12.23+ 供 HyperOS 3）'
         required: true
         type: choice
         default: 'android16-6.12-2026-03'
@@ -27,12 +27,12 @@ on:
         type: boolean
         default: true
       lz4_zstd_enable:
-        description: '啟用 cctv18 6.12 版 LZ4 1.10.0 + ZSTD 1.5.7 補丁（首次驗證開機建議保持關閉）'
+        description: '【實驗開關】啟用 cctv18 6.12 版 LZ4 1.10.0 + ZSTD 1.5.7 補丁（會變動 LZ4/ZSTD 符號 DWARF CRC，開啟時自動標為 Pre-release）'
         required: true
         type: boolean
         default: false
       ccache_update:
-        description: '編譯成功後自動保存 ccache 快取（於 QEMU 測試前保存）'
+        description: '當上游源碼或本地補丁變更時自動更新並保存 ccache 快取（於 QEMU 測試前保存）'
         required: true
         type: boolean
         default: true
@@ -55,9 +55,12 @@ jobs:
 
       - name: Run ShellCheck static lint on all scripts
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends shellcheck
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends shellcheck
+          fi
           shellcheck -x -S warning scripts/*.sh
+          sh -n anykernel3/anykernel.sh
 
   build:
     name: Build cctv18 GKI (No-KSU Pure Boot)
@@ -108,18 +111,33 @@ jobs:
           echo "CCACHE_BIN=${CCACHE_BIN}" >> "$GITHUB_ENV"
           echo "CCACHE_FLAVOR=${CCACHE_FLAVOR}" >> "$GITHUB_ENV"
 
-      - name: Pre-Flight validate inputs & configure ccache
+      - name: Pre-Flight validate inputs & compute smart ccache key
         env:
+          KERNEL_BRANCH: ${{ inputs.kernel_branch }}
           KERNEL_SUFFIX: ${{ inputs.kernel_suffix }}
+          BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
+          ADIOS_ENABLE: ${{ inputs.adios_enable }}
+          LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
         run: |
           chmod +x scripts/*.sh
+          source configs/sm8850_base.env
           if [[ ! "$KERNEL_SUFFIX" =~ ^[a-zA-Z0-9._-]+$ ]]; then
             echo "[ERROR] Invalid kernel_suffix '${KERNEL_SUFFIX}' (allowed: ^[a-zA-Z0-9._-]+$)." >&2
             exit 1
           fi
-          CACHE_SCOPE="nezha-cctv18-v5-${{ inputs.kernel_branch }}-${{ env.CCACHE_FLAVOR }}-bbrv3-${{ inputs.bbrv3_enable }}-adios-${{ inputs.adios_enable }}-lz4-${{ inputs.lz4_zstd_enable }}"
-          echo "CCACHE_DIR=$HOME/.ccache-${CACHE_SCOPE}" >> "$GITHUB_ENV"
-          echo "CCACHE_KEY=ccache-${CACHE_SCOPE}" >> "$GITHUB_ENV"
+          resolve_nezha_branch_meta "$KERNEL_BRANCH"
+
+          UPSTREAM_SHA="$(git ls-remote "$GKI_COMMON_REPO" "refs/heads/${KERNEL_BRANCH}" 2>/dev/null | awk 'NR==1 {print substr($1,1,12)}' || true)"
+          [[ -n "$UPSTREAM_SHA" ]] || UPSTREAM_SHA="head"
+          LOCAL_HASH="$(sha256sum scripts/configure_kernel.sh scripts/apply_patches.sh patches/net/* patches/xiaomi-sm8850/* patches/zram/* | sha256sum | cut -c1-12)"
+
+          CACHE_PREFIX="nezha-cctv18-v6-${KERNEL_BRANCH}-${CCACHE_FLAVOR}-bbrv3-${BBRV3_ENABLE}-adios-${ADIOS_ENABLE}-lz4-${LZ4_ZSTD_ENABLE}"
+          CCACHE_KEY="ccache-${CACHE_PREFIX}-${UPSTREAM_SHA}-${LOCAL_HASH}"
+          echo "    ccache exact key: ${CCACHE_KEY}"
+          echo "CCACHE_DIR=$HOME/.ccache-${CACHE_PREFIX}" >> "$GITHUB_ENV"
+          echo "CCACHE_KEY=${CCACHE_KEY}" >> "$GITHUB_ENV"
+          echo "CCACHE_RESTORE_PREFIX=ccache-${CACHE_PREFIX}-" >> "$GITHUB_ENV"
+          echo "CCACHE_FALLBACK_PREFIX=ccache-nezha-cctv18-v6-${KERNEL_BRANCH}-${CCACHE_FLAVOR}-bbrv3-${BBRV3_ENABLE}-" >> "$GITHUB_ENV"
           echo "CCACHE_MAXSIZE=1.8G" >> "$GITHUB_ENV"
 
       - name: Restore ccache
@@ -129,62 +147,69 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ env.CCACHE_KEY }}
           restore-keys: |
-            ccache-nezha-cctv18-v5-${{ inputs.kernel_branch }}-${{ env.CCACHE_FLAVOR }}-bbrv3-${{ inputs.bbrv3_enable }}-
+            ${{ env.CCACHE_RESTORE_PREFIX }}
+            ${{ env.CCACHE_FALLBACK_PREFIX }}
 
-      - name: Download cctv18 android16-6.12 GKI source & Clang 19 / Rust / build-tools
+      - name: Download & verify cctv18 GKI source & Clang 19 / Rust / build-tools
+        env:
+          KERNEL_BRANCH: ${{ inputs.kernel_branch }}
         run: |
           source configs/sm8850_base.env
           WORKDIR="$GITHUB_WORKSPACE/kernel_workspace"
           rm -rf "$WORKDIR"
           mkdir -p "$WORKDIR/clang19" "$WORKDIR/rust"
 
-          # TODO: add pinned SHA256 verification for clang/rust/build-tools archives once recorded from trusted release
           dl_with_retry() {
             local url="$1"
             local out_name="$2"
             local label="$3"
+            local expected_sha="${4:-}"
             local attempt
             for attempt in 1 2 3; do
               rm -f "$WORKDIR/$out_name"
               if aria2c -q -s16 -x16 -k1M "$url" -d "$WORKDIR" -o "$out_name"; then
-                return 0
+                if [[ -z "$expected_sha" ]] || \
+                   printf '%s  %s\n' "$expected_sha" "$WORKDIR/$out_name" | sha256sum -c - >/dev/null; then
+                  return 0
+                fi
+                echo "[WARN] ${label} SHA256 mismatch on attempt ${attempt}/3; retrying..." >&2
+              else
+                echo "[WARN] ${label} download attempt ${attempt}/3 failed; retrying..." >&2
               fi
-              echo "[WARN] ${label} download attempt ${attempt}/3 failed; retrying..." >&2
               sleep 3
             done
-            echo "[ERROR] Failed to download ${label} (${url}) after 3 attempts!" >&2
+            echo "[ERROR] Failed to download/verify ${label} (${url}) after 3 attempts!" >&2
             return 1
           }
 
-          echo "[+] Downloading cctv18 GKI (${{ inputs.kernel_branch }}) and LLVM Clang 19 r536225..."
+          echo "[+] Downloading cctv18 GKI (${KERNEL_BRANCH}) and SHA256-pinned LLVM Clang 19 r536225..."
           PIDS=()
 
           (
-            BRANCH="${{ inputs.kernel_branch }}"
-            ZIP_URL="${GKI_COMMON_REPO}/archive/refs/heads/${BRANCH}.zip"
+            ZIP_URL="${GKI_COMMON_REPO}/archive/refs/heads/${KERNEL_BRANCH}.zip"
             dl_with_retry "$ZIP_URL" "common.zip" "GKI source"
             unzip -q "$WORKDIR/common.zip" -d "$WORKDIR"
-            mv "$WORKDIR/android_gki_kernel_common-${BRANCH}" "$WORKDIR/common"
+            mv "$WORKDIR/android_gki_kernel_common-${KERNEL_BRANCH}" "$WORKDIR/common"
             rm -f "$WORKDIR/common.zip"
           ) &
           PIDS+=($!)
 
           (
-            dl_with_retry "${TOOLCHAIN_RELEASE_BASE}/clang-r536225.zip" "clang.zip" "clang.zip"
+            dl_with_retry "${TOOLCHAIN_RELEASE_BASE}/clang-r536225.zip" "clang.zip" "clang.zip" "$CLANG_ARCHIVE_SHA256"
             unzip -q "$WORKDIR/clang.zip" -d "$WORKDIR/clang19"
             rm -f "$WORKDIR/clang.zip"
           ) &
           PIDS+=($!)
 
           (
-            dl_with_retry "${TOOLCHAIN_RELEASE_BASE}/rust.zip" "rust.zip" "rust.zip"
+            dl_with_retry "${TOOLCHAIN_RELEASE_BASE}/rust.zip" "rust.zip" "rust.zip" "$RUST_ARCHIVE_SHA256"
             unzip -q "$WORKDIR/rust.zip" -d "$WORKDIR/rust"
             rm -f "$WORKDIR/rust.zip"
           ) &
           PIDS+=($!)
 
           (
-            dl_with_retry "${TOOLCHAIN_RELEASE_BASE}/build-tools.zip" "build-tools.zip" "build-tools.zip"
+            dl_with_retry "${TOOLCHAIN_RELEASE_BASE}/build-tools.zip" "build-tools.zip" "build-tools.zip" "$BUILD_TOOLS_ARCHIVE_SHA256"
             unzip -q "$WORKDIR/build-tools.zip" -d "$WORKDIR"
             rm -f "$WORKDIR/build-tools.zip"
           ) &
@@ -213,7 +238,7 @@ jobs:
             rm -rf "$BINDGEN_TMP" "$BINDGEN_TAR"
           fi
 
-          echo "[+] Source and toolchain download verified complete."
+          echo "[+] Source and SHA256-verified toolchain ready."
 
       - name: Apply minimal patches
         env:
@@ -241,6 +266,7 @@ jobs:
           ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}
           LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
         run: |
+          source "$GITHUB_WORKSPACE/configs/sm8850_base.env"
           WORKDIR="$GITHUB_WORKSPACE/kernel_workspace"
           COMMON_DIR="$WORKDIR/common"
 
@@ -320,14 +346,7 @@ jobs:
           echo "=== Running Pre-Flight Gate ==="
           DETECTED_KVER="$(make "${MAKE_BASE_ARGS[@]}" CC="$REAL_CLANG" -s kernelversion | tail -n 1 | tr -d '[:space:]')"
           echo "    Detected kernelversion: ${DETECTED_KVER}"
-          if [[ "$KERNEL_BRANCH" == "android16-6.12-2026-03" && "$DETECTED_KVER" != "6.12.69" ]]; then
-            echo "[ERROR] Pre-Flight failed: expected kernelversion '6.12.69' for '${KERNEL_BRANCH}', got '${DETECTED_KVER}'!" >&2
-            exit 1
-          fi
-          if [[ "$KERNEL_BRANCH" == "android16-6.12-2025-06" && "$DETECTED_KVER" != "6.12.23" ]]; then
-            echo "[ERROR] Pre-Flight failed: expected kernelversion '6.12.23' for '${KERNEL_BRANCH}', got '${DETECTED_KVER}'!" >&2
-            exit 1
-          fi
+          verify_nezha_kernelversion "$KERNEL_BRANCH" "$DETECTED_KVER"
           "$GITHUB_WORKSPACE/scripts/package_anykernel3.sh" --check-config "$COMMON_DIR/out"
           "$GITHUB_WORKSPACE/scripts/qemu_boot_test.sh" --preflight "$WORKDIR"
           if [[ -z "${KMI_LABEL:-}" ]]; then
@@ -357,6 +376,7 @@ jobs:
       - name: Layer 2 Anti-Brick Gate — QEMU ARM64 Boot Smoke Test
         env:
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
+          ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/dist"
           scripts/qemu_boot_test.sh \
@@ -387,16 +407,6 @@ jobs:
             "$GITHUB_WORKSPACE/kernel_workspace" \
             "$GITHUB_WORKSPACE/kernel_workspace/common/out" \
             "$GITHUB_WORKSPACE/dist"
-          PACKAGED_BASE_VER="$(grep '^BASE_VER=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2-)"
-          PACKAGED_RELEASE="$(grep '^KERNEL_RELEASE=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2-)"
-          cat > "$GITHUB_WORKSPACE/dist/META.env" <<EOF
-          KMI_LABEL=${{ env.KMI_LABEL }}
-          BASE_VER=${PACKAGED_BASE_VER}
-          KERNEL_RELEASE=${PACKAGED_RELEASE}
-          BBRV3_ENABLE=${{ inputs.bbrv3_enable }}
-          ADIOS_EFFECTIVE=${{ env.ADIOS_EFFECTIVE }}
-          LZ4_ZSTD_ENABLE=${{ inputs.lz4_zstd_enable }}
-          EOF
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7.0.2
@@ -406,6 +416,7 @@ jobs:
             dist/AnyKernel3-*.zip
             dist/Image
             dist/BUILD_INFO.txt
+            dist/SHA256SUMS
             dist/kernel.config
             dist/qemu-boot.log
             dist/META.env
@@ -435,6 +446,7 @@ jobs:
           KMI_LABEL=""
           BASE_VER=""
           KERNEL_RELEASE=""
+          ZIP_NAME=""
           BBRV3_ENABLE="false"
           ADIOS_EFFECTIVE="false"
           LZ4_ZSTD_ENABLE="false"
@@ -443,37 +455,50 @@ jobs:
               KMI_LABEL)       KMI_LABEL="$v" ;;
               BASE_VER)        BASE_VER="$v" ;;
               KERNEL_RELEASE)  KERNEL_RELEASE="$v" ;;
+              ZIP_NAME)        ZIP_NAME="$v" ;;
               BBRV3_ENABLE)    BBRV3_ENABLE="$v" ;;
               ADIOS_EFFECTIVE) ADIOS_EFFECTIVE="$v" ;;
               LZ4_ZSTD_ENABLE) LZ4_ZSTD_ENABLE="$v" ;;
             esac
           done < ./META.env
-          if [[ -z "${BASE_VER:-}" ]]; then
-            echo "[ERROR] BASE_VER missing in META.env!" >&2
+          if [[ -z "${BASE_VER:-}" || -z "${ZIP_NAME:-}" ]]; then
+            echo "[ERROR] BASE_VER or ZIP_NAME missing in META.env!" >&2
             exit 1
           fi
 
-          sha256sum AnyKernel3-*.zip Image BUILD_INFO.txt > SHA256SUMS
+          echo "[+] Verifying end-to-end artifact SHA256SUMS..."
+          sha256sum -c SHA256SUMS
           cat SHA256SUMS
 
-          TAG="nezha-${KMI_LABEL}-${BASE_VER}-noksu-$(date +'%Y%m%d-%H%M')"
-          RELEASE_TITLE="Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | No-KSU Pure GKI Kernel"
+          PRERELEASE_ARGS=()
+          TITLE_PREFIX=""
+          TAG_SUFFIX=""
+          EXP_NOTICE=""
+          if [[ "$LZ4_ZSTD_ENABLE" == "true" ]]; then
+            PRERELEASE_ARGS=(--prerelease)
+            TITLE_PREFIX="[EXPERIMENTAL] "
+            TAG_SUFFIX="-exp"
+            EXP_NOTICE=$'\n> [!WARNING]\n> **實驗組態提示**：本建置開啟了 `lz4_zstd_enable=true`（LZ4 1.10.0 + ZSTD 1.5.7），會變動 `LZ4_*` / `zstd_*` 匯出符號之 DWARF CRC，已自動隔離為 Pre-release。\n'
+          fi
+
+          TAG="nezha-${KMI_LABEL}-${BASE_VER}-noksu${TAG_SUFFIX}-$(date +'%Y%m%d-%H%M')"
+          RELEASE_TITLE="${TITLE_PREFIX}Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | No-KSU Pure GKI Kernel"
 
           cat > RELEASE_NOTES.md <<EOF
           ## ${RELEASE_TITLE}
-
+          ${EXP_NOTICE}
           - **基礎來源**：\`cctv18/android_gki_kernel_common\`（\`${{ inputs.kernel_branch }}\` / \`${KERNEL_RELEASE}\` / **${KMI_LABEL}**）
           - **Root 模式**：**No-KSU (Pure Boot)** — 保留您裝置 \`init_boot\` 既有 Root（KernelSU LKM / Magisk / APatch），避免雙重鉤子衝突；本倉庫僅產出純淨內核，使用者空間統一由 **\`NezhaControl\` ROM** 端接管。
-          - **ABI / KMI 一致性**：嚴格保持原生 \`LTO=none\` + \`GENDWARFKSYMS --stable\` + \`DWARF5\` + \`RFKILL=m\` + \`ZRAM=m\` + \`EROFS_FS_ZIP_LZ4HC=y\`，使 100% 符號 CRC 與原廠 \`vendor_dlkm\` / \`system_dlkm\` 完全相符。
-          - **功能開關**：\`BBRv3=${BBRV3_ENABLE:-false}\`（零 ABI 變動 \`tcp_bbr3\`、預設維持 \`cubic\`）、\`ADIOS=${ADIOS_EFFECTIVE:-false}\`、\`LZ4/ZSTD=${LZ4_ZSTD_ENABLE:-false}\` + 原生 \`cubic\`/\`bbr\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`fq_pie\`/\`cake\` + \`MGLRU\` + \`WQ_WATCHDOG=n\` / \`PID_IN_CONTEXTIDR=n\` + 小米 SM8850 必要 DRM 修復。
+          - **ABI / KMI 一致性**：嚴格保持原生 \`LTO=none\` + \`GENDWARFKSYMS --stable\` + \`DWARF5\` + \`RFKILL=m\` + \`ZRAM=m\` + \`EROFS_FS_ZIP=y\` + \`LZ4_DECOMPRESS=y\`，確保核心符號 CRC 與原廠 \`vendor_dlkm\` / \`system_dlkm\` 相容。
+          - **功能開關**：\`BBRv3=${BBRV3_ENABLE:-false}\`（零 ABI 變動 \`tcp_bbr3\`、預設維持 \`cubic\`）、\`ADIOS=${ADIOS_EFFECTIVE:-false}\`、\`LZ4/ZSTD(實驗)=${LZ4_ZSTD_ENABLE:-false}\` + 原生 \`cubic\`/\`bbr\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`fq_pie\`/\`cake\` + \`MGLRU\` + \`WQ_WATCHDOG=n\` / \`PID_IN_CONTEXTIDR=n\` + 小米 SM8850 必要 DRM 修復。
           - **三層防死機驗證**：
-            1. **第 1 層**：Image 二進位/大小檢查 + \`LTO_NONE\` / \`GENDWARFKSYMS --stable\` / \`MODVERSIONS\` / \`EROFS_FS_ZIP_LZ4HC\` / \`vmlinux.symvers\`（\`vendor_data_pad\` ABI CRC 與選用 \`configs/kmi_expected_crc.txt\`）驗證。
-            2. **第 2 層**：CI **QEMU ARM64** 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`cubic/bbr/westwood\`、啟用時驗證 \`bbr3\` 動態切換與零 Panic/Oops）。
-            3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + 嚴格 \`boot\`-only（\`split_boot; flash_boot;\`，絕不碰觸 \`init_boot\`、\`vbmeta\` 或 \`ramdisk\`），刷前自動備份目標 \`boot\` 分區至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`。
+            1. **第 1 層**：Image 二進位/大小檢查 + \`LTO_NONE\` / \`GENDWARFKSYMS --stable\` / \`MODVERSIONS\` / \`EROFS_FS_ZIP\` + \`LZ4_DECOMPRESS\` / \`vmlinux.symvers\`（\`vendor_data_pad\` ABI CRC 與選用 \`configs/kmi_expected_crc.txt\`）驗證。
+            2. **第 2 層**：CI **QEMU ARM64** 免 \`sudo\` 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`cubic/bbr/westwood\`、啟用時驗證 \`bbr3\` sysctl/參數節點、\`adios\` 排程器註冊與零 Panic/Oops）。
+            3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + 嚴格 \`boot\`-only（\`split_boot; flash_boot;\`，絕不碰觸 \`init_boot\`、\`vbmeta\` 或 \`ramdisk\`），刷前以 1M 區塊高速備份目標 \`boot\` 分區至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`。
 
           ### 刷入方式
           - **推薦**：於電腦端以 \`magiskboot\` 將隨附的原始 \`Image\` 重打包進對應版本的原廠 \`boot.img\` 後刷入。
-          - **備選**：使用原版 Kernel Flasher 刷入 \`AnyKernel3-*.zip\`（僅替換 \`boot\` 分區，保留 \`init_boot\` 既有 Root）。
+          - **備選**：使用原版 Kernel Flasher 刷入 \`${ZIP_NAME}\`（僅替換 \`boot\` 分區，保留 \`init_boot\` 既有 Root）。
 
           ### SHA256 校驗
           \`\`\`text
@@ -484,7 +509,8 @@ jobs:
           gh release create "$TAG" \
             -R "${{ github.repository }}" \
             --target "${{ github.sha }}" \
-            AnyKernel3-*.zip \
+            "${PRERELEASE_ARGS[@]}" \
+            "$ZIP_NAME" \
             Image \
             BUILD_INFO.txt \
             SHA256SUMS \

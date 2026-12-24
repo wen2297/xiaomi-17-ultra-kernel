@@ -1,8 +1,8 @@
 ### AnyKernel3 Ramdisk Mod Script
 ## Xiaomi 17 Ultra (nezha) / SM8850
-## android16-6.12 GKI + MiCode nezha-w-oss
-## Layer 3 Anti-Brick: Strictly boot-only, nezha device-locked, mandatory pre-flash boot backup
-## NEVER touches init_boot, vendor_boot, dtbo, vbmeta, super, or installs modules during flash.
+## Pure No-KSU android16-6.12 GKI (userspace controlled by NezhaControl ROM)
+## Layer 3 Anti-Brick: Strictly boot-only, nezha device-locked, mandatory 1M-block pre-flash boot backup
+## NEVER touches init_boot, vendor_boot, dtbo, vbmeta, super, ramdisk, or installs modules during flash.
 
 ### AnyKernel setup
 # global properties
@@ -30,7 +30,7 @@ IS_SLOT_DEVICE=auto;
 RAMDISK_COMPRESSION=auto;
 NO_MAGISK_CHECK=1;
 
-# import functions/variables and setup patching - see for reference (DO NOT REMOVE)
+# import functions/variables and setup patching (setup_ak resolves $SLOT and $BLOCK)
 . tools/ak3-core.sh;
 
 ui_print "==============================================";
@@ -40,32 +40,19 @@ ui_print " Mode: __ROOT_BANNER__";
 ui_print " Strictly boot-only (preserves init_boot Root)";
 ui_print "==============================================";
 
-sync;
-sleep 0.5;
-chmod -R 755 "$AKHOME/tools";
-
-# Layer 3 Anti-Brick: Mandatory pre-flash backup of target boot partition ($BLOCK / $SLOT)
-SLOT_SUFFIX="${SLOT:-$(getprop ro.boot.slot_suffix 2>/dev/null)}"
-if [ -n "${BLOCK:-}" ] && [ -e "$BLOCK" ]; then
-    BOOT_DEV="$BLOCK"
-else
-    BOOT_DEV="/dev/block/by-name/boot${SLOT_SUFFIX}"
-    [ -e "$BOOT_DEV" ] || BOOT_DEV="/dev/block/bootdevice/by-name/boot${SLOT_SUFFIX}"
-    [ -e "$BOOT_DEV" ] || BOOT_DEV="/dev/block/by-name/boot"
+if [ -z "${BLOCK:-}" ] || [ ! -e "$BLOCK" ]; then
+    abort "Anti-Brick Abort: Target boot block device ($BLOCK) not found!";
 fi
 
-if [ ! -e "$BOOT_DEV" ]; then
-    abort "Anti-Brick Abort: Cannot locate target boot block device ($BOOT_DEV)!";
-fi
-
+# Layer 3 Anti-Brick: Mandatory pre-flash backup of resolved target boot partition ($BLOCK)
 BK_STAMP="$(date +'%Y%m%d-%H%M%S' 2>/dev/null || echo 'backup')"
-BK_NAME="nezha_boot${SLOT_SUFFIX}_${BK_STAMP}.img"
+BK_NAME="nezha_boot${SLOT:-}_${BK_STAMP}.img"
 BK_DIR_ADB="/data/adb/nezha_backups"
 BK_DIR_SD="/sdcard/Download/nezha_backups"
 
 mkdir -p "$BK_DIR_ADB" 2>/dev/null || true
-ui_print "Backing up active boot partition (${BOOT_DEV})...";
-if ! dd if="$BOOT_DEV" of="${BK_DIR_ADB}/${BK_NAME}" bs=4096 2>/dev/null || [ ! -s "${BK_DIR_ADB}/${BK_NAME}" ]; then
+ui_print "Backing up active boot partition (${BLOCK})...";
+if ! dd if="$BLOCK" of="${BK_DIR_ADB}/${BK_NAME}" bs=1048576 2>/dev/null || [ ! -s "${BK_DIR_ADB}/${BK_NAME}" ]; then
     rm -f "${BK_DIR_ADB}/${BK_NAME}" 2>/dev/null || true
     abort "Anti-Brick Abort: Failed to back up current boot partition! Flash cancelled safely.";
 fi
@@ -90,7 +77,6 @@ if [ -d "/sdcard/Download" ]; then
 fi
 
 # Strictly boot-only install: replaces kernel Image in active boot partition only.
-# Does NOT touch init_boot, vendor_boot, dtbo, vbmeta, super, ramdisk, or any Root modules.
 split_boot;
 flash_boot;
 ## end boot install

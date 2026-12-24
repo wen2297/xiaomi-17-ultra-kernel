@@ -1,15 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Minimal strict patch applier for Xiaomi 17 Ultra (nezha / SM8850) cctv18 6.12 GKI
-# Applies ONLY mandatory SM8850 boot fix (+ optional cctv18 6.12 LZ4/ZSTD).
+# Strict zero-fuzz (-F 0) patch applier for Xiaomi 17 Ultra (nezha / SM8850) cctv18 6.12 GKI:
+#   1) Mandatory SM8850 DRM clone validation bypass (6.12.69+)
+#   2) Legacy 6.12.23 DMV debug vendor hooks (when absent upstream)
+#   3) Optional KMI-Safe BBRv3 (tcp_bbr3.c + Kconfig/Makefile; zero core struct edits)
+#   4) Optional Experimental cctv18 6.12 LZ4 1.10.0 + ZSTD 1.5.7 patches
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMMON_DIR="${1:?Usage: $0 <common_kernel_dir>}"
 BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
 LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-false}"
 
-echo "[+] Minimal Patch Flags: BBRV3=${BBRV3_ENABLE}, LZ4_ZSTD=${LZ4_ZSTD_ENABLE}"
+for flag_name in BBRV3_ENABLE LZ4_ZSTD_ENABLE; do
+  flag_val="${!flag_name}"
+  if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
+    echo "[ERROR] Invalid ${flag_name}='${flag_val}' (expected 'true' or 'false')." >&2
+    exit 1
+  fi
+done
+
+echo "[+] Minimal Patch Flags: BBRV3=${BBRV3_ENABLE}, LZ4_ZSTD_EXP=${LZ4_ZSTD_ENABLE}"
 
 apply_strict_patch() {
   local label="$1"
@@ -26,15 +37,7 @@ apply_strict_patch() {
     exit 1
   fi
 
-  patch -p1 -N -F 0 < "$patch_file"
-
-  local rej_files
-  rej_files="$(find . -name '*.rej' -print)"
-  if [[ -n "$rej_files" ]]; then
-    echo "[ERROR] Reject file(s) generated while applying ${label}:" >&2
-    echo "$rej_files" >&2
-    exit 1
-  fi
+  patch -p1 -N -F 0 --no-backup-if-mismatch -r - < "$patch_file"
 }
 
 pushd "$COMMON_DIR" >/dev/null
@@ -89,22 +92,21 @@ else
   echo "[+] KMI-Safe BBRv3 disabled (minimal boot-safe mode)."
 fi
 
-# 4. Optional cctv18 6.12 LZ4 1.10.0 (ARMv8 ASM) + ZSTD 1.5.7 patches
+# 4. Optional Experimental cctv18 6.12 LZ4 1.10.0 (ARMv8 ASM) + ZSTD 1.5.7 patches
 if [[ "$LZ4_ZSTD_ENABLE" == "true" ]]; then
-  apply_strict_patch "LZ4 1.10.0 + ARMv8 ASM upgrade" "$REPO_ROOT/patches/zram/001-lz4.patch"
-  apply_strict_patch "ZSTD 1.5.7 upgrade" "$REPO_ROOT/patches/zram/002-zstd.patch"
+  echo "[WARN] Experimental LZ4/ZSTD patchset enabled: modifies include/linux/lz4.h & zstd_lib.h (alters LZ4_*/zstd_* DWARF CRCs)."
+  apply_strict_patch "LZ4 1.10.0 + ARMv8 ASM upgrade (experimental)" "$REPO_ROOT/patches/zram/001-lz4.patch"
+  apply_strict_patch "ZSTD 1.5.7 upgrade (experimental)" "$REPO_ROOT/patches/zram/002-zstd.patch"
 else
-  echo "[+] LZ4/ZSTD patches disabled (minimal boot-safe mode)."
+  echo "[+] Experimental LZ4/ZSTD patches disabled (KMI-strict mode)."
 fi
 
-# Final strict audit: fail if any .rej exists anywhere in the kernel tree
-REJ_LIST="$(find . -name '*.rej' -print)"
+# Final defense-in-depth audit: fail if any .rej exists anywhere in the kernel tree
+REJ_LIST="$(find . -name '*.rej' -print -quit)"
 if [[ -n "$REJ_LIST" ]]; then
-  echo "[ERROR] Unexpected patch reject file(s) present:" >&2
-  echo "$REJ_LIST" >&2
+  echo "[ERROR] Unexpected patch reject file(s) present: ${REJ_LIST}" >&2
   exit 1
 fi
-find . -name '*.orig' -delete
 
 popd >/dev/null
 echo "[+] Minimal patches applied cleanly."

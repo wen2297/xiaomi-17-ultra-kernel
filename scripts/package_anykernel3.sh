@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Layer 1 Anti-Brick Gate + Boot-only ARM64 AnyKernel3 + Raw Image Packager
-# Minimal cctv18 6.12 GKI architecture (No-KSU Pure Boot + Option 1 ABI parity).
+# Minimal cctv18 6.12 GKI architecture (No-KSU Pure Boot + LTO_NONE/GENDWARFKSYMS ABI parity).
 # Modes:
 #   1) scripts/package_anykernel3.sh --check-config <out_dir>
 #   2) scripts/package_anykernel3.sh <workspace_dir> <out_dir> <dist_dir>
@@ -11,8 +11,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../configs/sm8850_base.env
 source "$REPO_ROOT/configs/sm8850_base.env"
 
-KERNEL_BRANCH="${KERNEL_BRANCH:-android16-6.12-2026-03}"
-KMI_LABEL="${KMI_LABEL:-KMI6-HyperOS4}"
+KERNEL_BRANCH="${KERNEL_BRANCH:-$GKI_DEFAULT_BRANCH}"
+resolve_nezha_branch_meta "$KERNEL_BRANCH"
+
 ADIOS_ENABLE="${ADIOS_ENABLE:-false}"
 ADIOS_EFFECTIVE="${ADIOS_EFFECTIVE:-false}"
 BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
@@ -28,8 +29,9 @@ verify_dot_config() {
     exit 1
   fi
 
-  echo "[+] Verifying .config ABI red lines & native net/MGLRU flags (${VARIANT_TITLE} | ${ROOT_BANNER})..."
+  echo "[+] Verifying .config ABI red lines & native net/EROFS/MGLRU flags (${VARIANT_TITLE} | ${ROOT_BANNER})..."
 
+  local cfg
   for cfg in \
     CONFIG_LTO_NONE=y \
     CONFIG_MODVERSIONS=y \
@@ -47,6 +49,7 @@ verify_dot_config() {
     CONFIG_TCP_CONG_BBR=y \
     CONFIG_TCP_CONG_WESTWOOD=y \
     CONFIG_DEFAULT_CUBIC=y \
+    'CONFIG_DEFAULT_TCP_CONG="cubic"' \
     CONFIG_NET_SCH_FQ=y \
     CONFIG_NET_SCH_FQ_CODEL=y \
     CONFIG_NET_SCH_FQ_PIE=y \
@@ -59,58 +62,45 @@ verify_dot_config() {
     grep -Fxq "$cfg" "$dot_config" || { echo "[ERROR] Mandatory option $cfg missing in .config!" >&2; exit 1; }
   done
 
-  if [[ "$KERNEL_BRANCH" == "android16-6.12-2026-03" ]]; then
+  if [[ "$REQUIRE_TASK_VENDOR_PAD_1024" == "true" ]]; then
     grep -Fxq 'CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX=1024' "$dot_config" || {
-      echo "[ERROR] Mandatory 2026-03 GKI option CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX=1024 missing in .config!" >&2
+      echo "[ERROR] Mandatory ${KERNEL_BRANCH} GKI option CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX=1024 missing in .config!" >&2
       exit 1
     }
   fi
 
   if [[ "$BBRV3_ENABLE" == "true" ]]; then
     grep -Fxq 'CONFIG_TCP_CONG_BBR3=y' "$dot_config" || { echo "[ERROR] CONFIG_TCP_CONG_BBR3=y missing when BBRV3_ENABLE=true!" >&2; exit 1; }
-    grep -Fxq 'CONFIG_DEFAULT_TCP_CONG="cubic"' "$dot_config" || { echo "[ERROR] CONFIG_DEFAULT_TCP_CONG=\"cubic\" missing when BBRV3_ENABLE=true!" >&2; exit 1; }
-  else
-    if grep -Fxq 'CONFIG_TCP_CONG_BBR3=y' "$dot_config"; then
-      echo "[ERROR] CONFIG_TCP_CONG_BBR3=y unexpectedly enabled when BBRV3_ENABLE=false!" >&2
-      exit 1
-    fi
+  elif grep -Eq '^CONFIG_TCP_CONG_BBR3=[ym]$' "$dot_config"; then
+    echo "[ERROR] CONFIG_TCP_CONG_BBR3 unexpectedly enabled when BBRV3_ENABLE=false!" >&2
+    exit 1
   fi
 
   if [[ "$ADIOS_EFFECTIVE" == "true" ]]; then
     grep -Fxq 'CONFIG_MQ_IOSCHED_ADIOS=y' "$dot_config" || { echo "[ERROR] CONFIG_MQ_IOSCHED_ADIOS=y missing when ADIOS_EFFECTIVE=true!" >&2; exit 1; }
     grep -Fxq 'CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y' "$dot_config" || { echo "[ERROR] CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y missing when ADIOS_EFFECTIVE=true!" >&2; exit 1; }
-  else
-    if grep -Fxq 'CONFIG_MQ_IOSCHED_ADIOS=y' "$dot_config"; then
-      echo "[ERROR] CONFIG_MQ_IOSCHED_ADIOS=y unexpectedly enabled when ADIOS_EFFECTIVE=false!" >&2
-      exit 1
-    fi
+  elif grep -Eq '^CONFIG_MQ_IOSCHED_ADIOS=[ym]$' "$dot_config"; then
+    echo "[ERROR] CONFIG_MQ_IOSCHED_ADIOS unexpectedly enabled when ADIOS_EFFECTIVE=false!" >&2
+    exit 1
   fi
 
-  for forbidden in \
-    CONFIG_KSU=y \
-    CONFIG_KSU_SUSFS=y \
-    CONFIG_LTO_CLANG_THIN=y \
-    CONFIG_LTO_CLANG_FULL=y \
-    CONFIG_GENKSYMS=y \
-    CONFIG_RFKILL=y \
-    CONFIG_ZRAM=y \
-    CONFIG_WQ_WATCHDOG=y \
-    CONFIG_PID_IN_CONTEXTIDR=y \
-    CONFIG_DEFAULT_BBR=y \
-    CONFIG_DEFAULT_BBR3=y \
-    CONFIG_TRIM_UNUSED_KSYMS=y \
-    CONFIG_MODULE_SIG_FORCE=y \
-    CONFIG_MODULE_SIG_PROTECT=y \
-    CONFIG_REKERNEL=y \
-    CONFIG_TCP_CONG_BRUTAL=y \
-    CONFIG_IP_SET=y \
-    CONFIG_IP6_NF_NAT=y \
-    CONFIG_SYSVIPC=y; do
-    if grep -Fxq "$forbidden" "$dot_config"; then
-      echo "[ERROR] Forbidden option $forbidden was unexpectedly enabled!" >&2
+  # RFKILL and ZRAM must be =m (checked above), never built-in =y
+  local built_in_forbidden
+  for built_in_forbidden in CONFIG_RFKILL=y CONFIG_ZRAM=y; do
+    if grep -Fxq "$built_in_forbidden" "$dot_config"; then
+      echo "[ERROR] Forbidden built-in option $built_in_forbidden enabled (must remain =m)!" >&2
       exit 1
     fi
   done
+
+  # Subsystems forbidden as BOTH =y and =m
+  local forbidden_hit
+  forbidden_hit="$(grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LTO_CLANG_THIN|CONFIG_LTO_CLANG_FULL|CONFIG_GENKSYMS|CONFIG_WQ_WATCHDOG|CONFIG_PID_IN_CONTEXTIDR|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_BBR3|CONFIG_TRIM_UNUSED_KSYMS|CONFIG_MODULE_SIG_FORCE|CONFIG_MODULE_SIG_PROTECT|CONFIG_REKERNEL|CONFIG_REKERNEL_NETWORK|CONFIG_BBG|CONFIG_TCP_CONG_BRUTAL|CONFIG_IP_SET|CONFIG_IP6_NF_NAT|CONFIG_IP6_NF_TARGET_MASQUERADE|CONFIG_SYSVIPC)=[ym]$' "$dot_config" || true)"
+  if [[ -n "$forbidden_hit" ]]; then
+    echo "[ERROR] Forbidden option(s) unexpectedly enabled in .config:" >&2
+    echo "$forbidden_hit" >&2
+    exit 1
+  fi
 
   echo "[+] .config verification PASSED (${VARIANT_TITLE} | ${ROOT_BANNER})."
 }
@@ -172,6 +162,7 @@ verify_dot_config "$DOT_CONFIG"
 
 MODULE_LAYOUT_CRC="unknown"
 VENDOR_DATA_PAD_CRC="unknown"
+LZ4_DECOMPRESS_CRC="unknown"
 if [[ -n "$SYMVERS" && -f "$SYMVERS" ]]; then
   SYMVERS_NAME="$(basename "$SYMVERS")"
   SYM_COUNT="$(wc -l < "$SYMVERS")"
@@ -180,7 +171,7 @@ if [[ -n "$SYMVERS" && -f "$SYMVERS" ]]; then
     echo "[ERROR] ${SYMVERS_NAME} appears truncated (${SYM_COUNT} symbols)!" >&2
     exit 1
   fi
-  for kmi_sym in module_layout vendor_data_pad tcp_register_congestion_control tcp_unregister_congestion_control drm_atomic_helper_check_modeset; do
+  for kmi_sym in module_layout vendor_data_pad tcp_register_congestion_control tcp_unregister_congestion_control drm_atomic_helper_check_modeset LZ4_decompress_safe; do
     if ! awk -v sym="$kmi_sym" '$2 == sym { found=1; exit } END { exit (found ? 0 : 1) }' "$SYMVERS"; then
       echo "[ERROR] Core KMI symbol '${kmi_sym}' missing from ${SYMVERS_NAME}!" >&2
       echo "--- ${SYMVERS_NAME} head ---" >&2
@@ -192,8 +183,10 @@ if [[ -n "$SYMVERS" && -f "$SYMVERS" ]]; then
   done
   MODULE_LAYOUT_CRC="$(awk '$2 == "module_layout" { print $1; exit }' "$SYMVERS")"
   VENDOR_DATA_PAD_CRC="$(awk '$2 == "vendor_data_pad" { print $1; exit }' "$SYMVERS")"
-  echo "    CRC module_layout:   ${MODULE_LAYOUT_CRC:-missing}"
-  echo "    CRC vendor_data_pad: ${VENDOR_DATA_PAD_CRC:-missing}"
+  LZ4_DECOMPRESS_CRC="$(awk '$2 == "LZ4_decompress_safe" { print $1; exit }' "$SYMVERS")"
+  echo "    CRC module_layout:       ${MODULE_LAYOUT_CRC:-missing}"
+  echo "    CRC vendor_data_pad:     ${VENDOR_DATA_PAD_CRC:-missing}"
+  echo "    CRC LZ4_decompress_safe: ${LZ4_DECOMPRESS_CRC:-missing}"
   if [[ "${VENDOR_DATA_PAD_CRC,,}" == "0xa4519653" ]]; then
     echo "[ERROR] vendor_data_pad CRC is 0xa4519653 (unstable DWARF array size)! KBUILD_GENDWARFKSYMS_STABLE=1 did not take effect — stock vendor_dlkm will reject sched_walt.ko and panic at boot!" >&2
     exit 1
@@ -252,35 +245,12 @@ git -C "$AK3_DIR" checkout --quiet "$ANYKERNEL3_REF"
 rm -rf "$AK3_DIR/.git" "$AK3_DIR/.github" "$AK3_DIR/README.md"
 rm -f "$AK3_DIR"/Image* "$AK3_DIR"/zImage* "$AK3_DIR"/dtb "$AK3_DIR"/*.img
 
-# Extract ARM64-v8a busybox/magiskboot/magiskpolicy from verified Magisk APK
-MAGISK_DIR="$WORKDIR/magisk_tools"
-mkdir -p "$MAGISK_DIR"
-MAGISK_APK="$MAGISK_DIR/Magisk-${MAGISK_VERSION}.apk"
-if [[ ! -f "$MAGISK_APK" ]]; then
-  echo "[+] Downloading Magisk ${MAGISK_VERSION} for ARM64-v8a AnyKernel3 tools..."
-  curl -fsSL --retry 3 --connect-timeout 10 -o "$MAGISK_APK" "$MAGISK_APK_URL"
-fi
-printf '%s  %s\n' "$MAGISK_APK_SHA256" "$MAGISK_APK" | sha256sum -c -
-
-unzip -o -q "$MAGISK_APK" \
-  'lib/arm64-v8a/libbusybox.so' \
-  'lib/arm64-v8a/libmagiskboot.so' \
-  'lib/arm64-v8a/libmagiskpolicy.so' \
-  -d "$MAGISK_DIR"
-
-cp -f "$MAGISK_DIR/lib/arm64-v8a/libbusybox.so" "$AK3_DIR/tools/busybox"
-cp -f "$MAGISK_DIR/lib/arm64-v8a/libmagiskboot.so" "$AK3_DIR/tools/magiskboot"
-cp -f "$MAGISK_DIR/lib/arm64-v8a/libmagiskpolicy.so" "$AK3_DIR/tools/magiskpolicy"
+# Extract & verify ARM64-v8a busybox/magiskboot/magiskpolicy via shared helper
+ensure_magisk_arm64_tools "$WORKDIR" all
+cp -f "$MAGISK_TOOLS_DIR/lib/arm64-v8a/libbusybox.so" "$AK3_DIR/tools/busybox"
+cp -f "$MAGISK_TOOLS_DIR/lib/arm64-v8a/libmagiskboot.so" "$AK3_DIR/tools/magiskboot"
+cp -f "$MAGISK_TOOLS_DIR/lib/arm64-v8a/libmagiskpolicy.so" "$AK3_DIR/tools/magiskpolicy"
 chmod 755 "$AK3_DIR/tools/busybox" "$AK3_DIR/tools/magiskboot" "$AK3_DIR/tools/magiskpolicy" "$AK3_DIR/META-INF/com/google/android/update-binary"
-
-for ak_tool in busybox magiskboot magiskpolicy; do
-  ak_tool_info="$(file "$AK3_DIR/tools/$ak_tool")"
-  if ! grep -q 'ARM aarch64' <<<"$ak_tool_info"; then
-    echo "[ERROR] AnyKernel3 tool '$ak_tool' is NOT ARM aarch64!" >&2
-    echo "$ak_tool_info" >&2
-    exit 1
-  fi
-done
 
 # Stamp strictly boot-only anykernel.sh (NEVER touches init_boot or bundles modules)
 cp -f "$IMAGE" "$AK3_DIR/Image"
@@ -291,7 +261,11 @@ sed \
 
 BUILD_TIME="$(TZ='Asia/Taipei' date +'%Y-%m-%d %H:%M:%S %Z')"
 QEMU_ALGO_SUMMARY="cubic/bbr/westwood"
-[[ "$BBRV3_ENABLE" == "true" ]] && QEMU_ALGO_SUMMARY="cubic/bbr/bbr3/westwood (+ bbr3<->cubic sysctl verified)"
+[[ "$BBRV3_ENABLE" == "true" ]] && QEMU_ALGO_SUMMARY="cubic/bbr/bbr3/westwood (+ bbr3<->cubic sysctl & params verified)"
+[[ "$ADIOS_EFFECTIVE" == "true" ]] && QEMU_ALGO_SUMMARY="${QEMU_ALGO_SUMMARY} + adios registered"
+
+LZ4_ZSTD_DESC="${LZ4_ZSTD_ENABLE}"
+[[ "$LZ4_ZSTD_ENABLE" == "true" ]] && LZ4_ZSTD_DESC="true (EXPERIMENTAL — alters LZ4/ZSTD DWARF CRCs)"
 
 cat > "$AK3_DIR/BUILD_INFO.txt" <<EOF
 Device: ${DEVICE_MODEL} (${DEVICE_CODENAME}) / ${SOC_PLATFORM}
@@ -302,23 +276,24 @@ Kernel Banner: ${KERNEL_BANNER}
 Root Mode: No-KSU (Pure Boot — preserves init_boot LKM / Magisk / APatch Root)
 ABI & Security Gates:
   - KMI Parity: LTO=none + GENDWARFKSYMS (--stable) + DWARF5 + Modversions (RFKILL=m, ZRAM=m)
-  - KMI Symbol CRCs: module_layout=${MODULE_LAYOUT_CRC:-unknown}, vendor_data_pad=${VENDOR_DATA_PAD_CRC:-unknown}
-  - StackProtector Strong + KASAN HW Tags: enabled
+  - KMI Symbol CRCs: module_layout=${MODULE_LAYOUT_CRC:-unknown}, vendor_data_pad=${VENDOR_DATA_PAD_CRC:-unknown}, LZ4_decompress_safe=${LZ4_DECOMPRESS_CRC:-unknown}
+  - EROFS & Security: EROFS_FS=y, EROFS_FS_ZIP=y, LZ4_DECOMPRESS=y, StackProtector Strong + KASAN HW Tags + KFENCE
   - QEMU ARM64 Boot Smoke Test: verified (NEZHA_QEMU_BOOT_OK + ${QEMU_ALGO_SUMMARY})
-  - AnyKernel3 Strictly Boot-Only (nezha locked, pre-flash boot backup, never touches init_boot): enabled
+  - AnyKernel3 Strictly Boot-Only (nezha locked, 1M-block pre-flash boot backup, never touches init_boot): enabled
 Feature Flags:
   - Built-in KernelSU: false (No-KSU)
   - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (zero struct ABI changes, runtime params in /sys/module/tcp_bbr3/parameters/, default remains cubic)
   - Native Network + Memory: cubic (default), bbr, westwood + fq_codel (default), fq, fq_pie, cake + MGLRU + WQ_POWER_EFFICIENT_DEFAULT
   - KMI-Safe Tuning: CC_OPTIMIZE_FOR_PERFORMANCE (-O2), CPU_IDLE_GOV_TEO, WQ_WATCHDOG=n, PID_IN_CONTEXTIDR=n
   - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
-  - LZ4 / ZSTD Patches: ${LZ4_ZSTD_ENABLE}
+  - LZ4 / ZSTD Patches: ${LZ4_ZSTD_DESC}
   - Userspace Control: Pure Kernel — controlled by NezhaControl ROM
 Build Time: ${BUILD_TIME}
 EOF
 
 mkdir -p "$DIST_DIR"
 ZIP_NAME="AnyKernel3-Xiaomi17Ultra-nezha-${KMI_LABEL}-${KERNEL_RELEASE}-NoKSU.zip"
+[[ "$LZ4_ZSTD_ENABLE" == "true" ]] && ZIP_NAME="AnyKernel3-Xiaomi17Ultra-nezha-${KMI_LABEL}-${KERNEL_RELEASE}-NoKSU-EXP.zip"
 ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 
 pushd "$AK3_DIR" >/dev/null
@@ -337,22 +312,20 @@ cp -f "$IMAGE" "$DIST_DIR/Image"
 cp -f "$DOT_CONFIG" "$DIST_DIR/kernel.config"
 cp -f "$AK3_DIR/BUILD_INFO.txt" "$DIST_DIR/BUILD_INFO.txt"
 
+cat > "$DIST_DIR/META.env" <<EOF
+KMI_LABEL=${KMI_LABEL}
+BASE_VER=${BASE_VER}
+KERNEL_RELEASE=${KERNEL_RELEASE}
+ZIP_NAME=${ZIP_NAME}
+BBRV3_ENABLE=${BBRV3_ENABLE}
+ADIOS_EFFECTIVE=${ADIOS_EFFECTIVE}
+LZ4_ZSTD_ENABLE=${LZ4_ZSTD_ENABLE}
+EOF
+
 pushd "$DIST_DIR" >/dev/null
 sha256sum "$ZIP_NAME" "Image" "BUILD_INFO.txt" > "SHA256SUMS"
 popd >/dev/null
 
-echo "[+] Packaged AnyKernel3 zip & raw Image: $DIST_DIR"
+echo "[+] Packaged AnyKernel3 zip, raw Image, META.env & SHA256SUMS: $DIST_DIR"
 ls -lh "$DIST_DIR"
 cat "$DIST_DIR/SHA256SUMS"
-
-if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
-  echo "kernel_release=$KERNEL_RELEASE" >> "$GITHUB_OUTPUT"
-  echo "base_ver=$BASE_VER" >> "$GITHUB_OUTPUT"
-  echo "kmi_label=$KMI_LABEL" >> "$GITHUB_OUTPUT"
-fi
-if [[ -n "${GITHUB_ENV:-}" ]]; then
-  echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
-  echo "KERNEL_RELEASE=$KERNEL_RELEASE" >> "$GITHUB_ENV"
-  echo "BASE_VER=$BASE_VER" >> "$GITHUB_ENV"
-fi

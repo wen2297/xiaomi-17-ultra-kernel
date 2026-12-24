@@ -1,56 +1,96 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Layer 2 Anti-Brick Gate: QEMU ARM64 Boot Smoke Test (with --preflight mode)
+# Layer 2 Anti-Brick Gate: Rootless QEMU ARM64 Boot Smoke Test (with --preflight mode)
 # Modes:
 #   1) scripts/qemu_boot_test.sh --preflight <workdir>
 #      Fast (<5s) pre-compile check: verifies qemu-system-aarch64, ARM64 static BusyBox,
 #      and QEMU virt machine/ROM flags (-nic none) before spending time on `make Image`.
 #   2) scripts/qemu_boot_test.sh <kernel_image> <workdir> <log_output>
-#      Full ARM64 boot smoke test with /dev/console & /dev/null in initramfs,
-#      CRLF stripping, 120s timeout (TCG + MTE/KASAN), and native TCP + zero panic assertions.
+#      Full rootless ARM64 boot smoke test with /dev/console & /dev/null in initramfs,
+#      CRLF stripping, 120s timeout (TCG + MTE/KASAN), TCP/BBRv3/ADIOS + zero-panic assertions.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../configs/sm8850_base.env
 source "$REPO_ROOT/configs/sm8850_base.env"
 
 BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
-case "$BBRV3_ENABLE" in
-  true|false) ;;
-  *)
-    echo "[ERROR] Invalid BBRV3_ENABLE='${BBRV3_ENABLE}' (expected 'true' or 'false')." >&2
-    exit 1
-    ;;
-esac
+ADIOS_EFFECTIVE="${ADIOS_EFFECTIVE:-false}"
 
-prepare_arm64_busybox() {
+for flag_name in BBRV3_ENABLE ADIOS_EFFECTIVE; do
+  flag_val="${!flag_name}"
+  if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
+    echo "[ERROR] Invalid ${flag_name}='${flag_val}' (expected 'true' or 'false')." >&2
+    exit 1
+  fi
+done
+
+# Build rootless SVR4 newc initramfs.cpio.gz from a gen_init_cpio manifest (zero sudo)
+build_rootless_initramfs() {
   local workdir="$1"
-  local magisk_dir="$workdir/magisk_tools"
-  local magisk_apk="$magisk_dir/Magisk-${MAGISK_VERSION}.apk"
-  mkdir -p "$magisk_dir"
+  local manifest="$2"
+  local out_gz="$3"
+  local gen_cpio="$workdir/common/out/usr/gen_init_cpio"
 
-  if [[ ! -f "$magisk_apk" ]]; then
-    echo "[+] Downloading Magisk ${MAGISK_VERSION} for ARM64-v8a static BusyBox..."
-    curl -fsSL --retry 3 --connect-timeout 10 -o "$magisk_apk" "$MAGISK_APK_URL"
+  if [[ -x "$gen_cpio" ]]; then
+    "$gen_cpio" "$manifest" | gzip -9 > "$out_gz"
+    return 0
   fi
-  printf '%s  %s\n' "$MAGISK_APK_SHA256" "$magisk_apk" | sha256sum -c -
-  unzip -o -q "$magisk_apk" 'lib/arm64-v8a/libbusybox.so' -d "$magisk_dir"
 
-  ARM64_BUSYBOX="$magisk_dir/lib/arm64-v8a/libbusybox.so"
-  local bb_file_info bb_phdrs
-  bb_file_info="$(file "$ARM64_BUSYBOX")"
-  if ! grep -q 'ARM aarch64' <<<"$bb_file_info"; then
-    echo "[ERROR] BusyBox binary is NOT ARM aarch64! Refusing to run broken initramfs." >&2
-    echo "$bb_file_info" >&2
-    exit 1
-  fi
-  bb_phdrs="$(readelf -l "$ARM64_BUSYBOX" 2>/dev/null || true)"
-  if grep -q 'INTERP' <<<"$bb_phdrs"; then
-    echo "[ERROR] BusyBox binary is dynamically linked (PT_INTERP found); static ARM64 binary required!" >&2
-    echo "$bb_phdrs" >&2
-    exit 1
-  fi
-  echo "    -> Verified static ARM64-v8a BusyBox: $ARM64_BUSYBOX"
+  python3 - "$manifest" <<'PY' | gzip -9 > "$out_gz"
+import os, stat, sys
+
+manifest_path = sys.argv[1]
+ino = 1
+
+def pad4(n):
+    rem = n % 4
+    return b"\x00" * ((4 - rem) % 4)
+
+def write_entry(out, name, mode, payload=b"", rdev_maj=0, rdev_min=0, nlink=1):
+    global ino
+    name_b = name.lstrip("/").encode("utf-8") + b"\x00"
+    hdr = (
+        "070701"
+        f"{ino:08X}{mode:08X}{0:08X}{0:08X}{nlink:08X}{0:08X}"
+        f"{len(payload):08X}{0:08X}{0:08X}{rdev_maj:08X}{rdev_min:08X}"
+        f"{len(name_b):08X}{0:08X}"
+    ).encode("ascii")
+    ino += 1
+    out.write(hdr)
+    out.write(name_b)
+    out.write(pad4(len(hdr) + len(name_b)))
+    if payload:
+        out.write(payload)
+        out.write(pad4(len(payload)))
+
+buf = sys.stdout.buffer
+with open(manifest_path, "r", encoding="utf-8") as f:
+    for raw in f:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        kind = parts[0]
+        if kind == "dir":
+            write_entry(buf, parts[1], stat.S_IFDIR | int(parts[2], 8), nlink=2)
+        elif kind == "nod":
+            dev_type = stat.S_IFCHR if parts[5] == "c" else stat.S_IFBLK
+            write_entry(buf, parts[1], dev_type | int(parts[2], 8),
+                        rdev_maj=int(parts[6]), rdev_min=int(parts[7]))
+        elif kind == "slink":
+            write_entry(buf, parts[1], stat.S_IFLNK | int(parts[3], 8),
+                        payload=parts[2].encode("utf-8"))
+        elif kind == "file":
+            with open(parts[2], "rb") as src:
+                data = src.read()
+            write_entry(buf, parts[1], stat.S_IFREG | int(parts[3], 8), payload=data)
+        else:
+            raise ValueError(f"Unsupported manifest entry: {line}")
+
+ino = 0
+write_entry(buf, "TRAILER!!!", 0, nlink=1)
+PY
 }
 
 run_qemu_preflight() {
@@ -62,7 +102,8 @@ run_qemu_preflight() {
     exit 1
   fi
 
-  prepare_arm64_busybox "$workdir"
+  ensure_magisk_arm64_tools "$workdir" busybox
+  echo "    -> Verified static ARM64-v8a BusyBox: $ARM64_BUSYBOX"
 
   # Dry-start QEMU in paused (-S) mode with exact target machine/CPU/-nic none flags
   # to immediately catch missing ROMs (e.g. efi-virtio.rom) or invalid machine options.
@@ -112,32 +153,17 @@ if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
 fi
 
 QEMU_DIR="$WORKDIR/qemu_smoke"
-INITRD_ROOT="$QEMU_DIR/initrd_root"
+INIT_SCRIPT="$QEMU_DIR/init.sh"
+CPIO_MANIFEST="$QEMU_DIR/initramfs.list"
 INITRD_IMG="$QEMU_DIR/initramfs.cpio.gz"
 
-cleanup_qemu_dir() {
-  sudo rm -rf "$INITRD_ROOT" 2>/dev/null || rm -rf "$INITRD_ROOT" 2>/dev/null || true
-}
-trap cleanup_qemu_dir EXIT
-
-cleanup_qemu_dir
 rm -rf "$QEMU_DIR"
-mkdir -p "$INITRD_ROOT"/{bin,dev,proc,sys,sbin} "$(dirname "$LOG_OUT")"
+mkdir -p "$QEMU_DIR" "$(dirname "$LOG_OUT")"
 
-prepare_arm64_busybox "$WORKDIR"
+ensure_magisk_arm64_tools "$WORKDIR" busybox
 
-# Create essential device nodes so early kernel/init stdout reaches ttyAMA0 reliably
-sudo mknod -m 600 "$INITRD_ROOT/dev/console" c 5 1
-sudo mknod -m 666 "$INITRD_ROOT/dev/null" c 1 3
-
-cp -f "$ARM64_BUSYBOX" "$INITRD_ROOT/bin/busybox"
-chmod 0755 "$INITRD_ROOT/bin/busybox"
-for cmd in sh mount cat echo uname sleep sysctl; do
-  ln -sf busybox "$INITRD_ROOT/bin/${cmd}"
-done
-
-printf '#!/bin/busybox sh\nBBRV3_ENABLE="%s"\n' "$BBRV3_ENABLE" > "$INITRD_ROOT/init"
-cat >> "$INITRD_ROOT/init" <<'EOF'
+printf '#!/bin/busybox sh\nBBRV3_ENABLE="%s"\n' "$BBRV3_ENABLE" > "$INIT_SCRIPT"
+cat >> "$INIT_SCRIPT" <<'EOF'
 /bin/busybox mount -t proc proc /proc
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
@@ -157,6 +183,7 @@ if [ "$BBRV3_ENABLE" = "true" ]; then
     /bin/busybox echo "BBR3_SWITCH_METHOD=procfs"
   fi
   /bin/busybox echo "TCP_CONG_BBR3_SWITCH=$(/bin/busybox cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || /bin/busybox echo n/a)"
+  /bin/busybox echo "BBR3_PARAM_BETA=$(/bin/busybox cat /sys/module/tcp_bbr3/parameters/bbr3_beta 2>/dev/null || /bin/busybox echo n/a)"
   if ! /bin/busybox sysctl -w net.ipv4.tcp_congestion_control=cubic >/dev/null 2>&1; then
     /bin/busybox echo cubic > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true
   fi
@@ -169,15 +196,30 @@ fi
 /bin/busybox echo o > /proc/sysrq-trigger 2>/dev/null || true
 while true; do /bin/busybox sleep 60; done
 EOF
-chmod 0755 "$INITRD_ROOT/init"
+chmod 0755 "$INIT_SCRIPT"
 
-(
-  cd "$INITRD_ROOT"
-  sudo find . -print0 | sudo cpio --null -ov --format=newc 2>/dev/null | gzip -9 > "$INITRD_IMG"
-)
-cleanup_qemu_dir
+cat > "$CPIO_MANIFEST" <<EOF
+dir /bin 0755 0 0
+dir /dev 0755 0 0
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+dir /sbin 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+nod /dev/null 0666 0 0 c 1 3
+file /bin/busybox ${ARM64_BUSYBOX} 0755 0 0
+slink /bin/sh busybox 0777 0 0
+slink /bin/mount busybox 0777 0 0
+slink /bin/cat busybox 0777 0 0
+slink /bin/echo busybox 0777 0 0
+slink /bin/uname busybox 0777 0 0
+slink /bin/sleep busybox 0777 0 0
+slink /bin/sysctl busybox 0777 0 0
+file /init ${INIT_SCRIPT} 0755 0 0
+EOF
 
-echo "[+] Running QEMU ARM64 boot smoke test (timeout 120s, -nic none)..."
+build_rootless_initramfs "$WORKDIR" "$CPIO_MANIFEST" "$INITRD_IMG"
+
+echo "[+] Running QEMU ARM64 boot smoke test (timeout 120s, -nic none, rootless initramfs)..."
 set +e
 timeout 120s qemu-system-aarch64 \
   -M virt,gic-version=3 \
@@ -194,6 +236,8 @@ timeout 120s qemu-system-aarch64 \
   > "$LOG_OUT" 2>&1
 QEMU_RC=$?
 set -e
+
+rm -rf "$QEMU_DIR"
 
 # Strip serial CRLF before parsing
 tr -d '\r' < "$LOG_OUT" > "${LOG_OUT}.clean" && mv -f "${LOG_OUT}.clean" "$LOG_OUT"
@@ -228,6 +272,10 @@ if [[ "$BBRV3_ENABLE" == "true" ]]; then
     echo "[ERROR] QEMU smoke test FAILED: failed switching tcp_congestion_control to 'bbr3'!" >&2
     FAIL=1
   fi
+  if ! grep -Fxq 'BBR3_PARAM_BETA=179' "$LOG_OUT"; then
+    echo "[ERROR] QEMU smoke test FAILED: /sys/module/tcp_bbr3/parameters/bbr3_beta did not read default 179!" >&2
+    FAIL=1
+  fi
   if ! grep -Fxq 'TCP_CONG_BBR3_RESTORE=cubic' "$LOG_OUT"; then
     echo "[ERROR] QEMU smoke test FAILED: failed restoring tcp_congestion_control back to 'cubic'!" >&2
     FAIL=1
@@ -235,6 +283,18 @@ if [[ "$BBRV3_ENABLE" == "true" ]]; then
 else
   if grep -Eq '^TCP_CONG_AVAIL=.*\bbbr3\b' "$LOG_OUT"; then
     echo "[ERROR] QEMU smoke test FAILED: 'bbr3' unexpectedly present when BBRV3_ENABLE=false!" >&2
+    FAIL=1
+  fi
+fi
+
+if [[ "$ADIOS_EFFECTIVE" == "true" ]]; then
+  if ! grep -Fq 'io scheduler adios registered' "$LOG_OUT"; then
+    echo "[ERROR] QEMU smoke test FAILED: ADIOS_EFFECTIVE=true but 'io scheduler adios registered' not found in boot log!" >&2
+    FAIL=1
+  fi
+else
+  if grep -Fq 'io scheduler adios registered' "$LOG_OUT"; then
+    echo "[ERROR] QEMU smoke test FAILED: ADIOS unexpectedly registered when ADIOS_EFFECTIVE=false!" >&2
     FAIL=1
   fi
 fi

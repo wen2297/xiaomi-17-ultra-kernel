@@ -2,18 +2,22 @@
 set -euo pipefail
 
 # Minimal KMI-Safe GKI defconfig configurator for Xiaomi 17 Ultra (nezha / SM8850)
-# Uses cctv18/android_gki_kernel_common + Option 1 (LTO_NONE + GENDWARFKSYMS --stable + DWARF5)
-# so all symbol CRCs match stock vendor_dlkm / system_dlkm on HyperOS 4 (6.12.69) and HyperOS 3 (6.12.23).
-# Zero built-in KernelSU, RFKILL=m, ZRAM=m, native network algorithms + MGLRU for NezhaTuner v2.2.0.
+# Uses cctv18/android_gki_kernel_common + LTO_NONE + GENDWARFKSYMS --stable + DWARF5
+# so symbol CRCs match stock vendor_dlkm / system_dlkm on HyperOS 4 (6.12.69+) and HyperOS 3 (6.12.23+).
+# Pure No-KSU boot kernel (RFKILL=m, ZRAM=m); userspace unified under NezhaControl ROM.
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../configs/sm8850_base.env
+source "$REPO_ROOT/configs/sm8850_base.env"
 
 COMMON_DIR="${1:?Usage: $0 <common_kernel_dir>}"
 DEFCONFIG="$COMMON_DIR/arch/arm64/configs/gki_defconfig"
 KCONFIG_TOOL="$COMMON_DIR/scripts/config"
 
-KERNEL_BRANCH="${KERNEL_BRANCH:-android16-6.12-2026-03}"
+KERNEL_BRANCH="${KERNEL_BRANCH:-$GKI_DEFAULT_BRANCH}"
 KERNEL_SUFFIX="${KERNEL_SUFFIX:-android16-6-nezha}"
-ADIOS_ENABLE="${ADIOS_ENABLE:-false}"
-BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
+ADIOS_ENABLE="${ADIOS_ENABLE:-true}"
+BBRV3_ENABLE="${BBRV3_ENABLE:-true}"
 
 if [[ ! -f "$DEFCONFIG" ]]; then
   echo "[ERROR] gki_defconfig not found: $DEFCONFIG" >&2
@@ -25,20 +29,15 @@ if [[ ! "$KERNEL_SUFFIX" =~ ^[a-zA-Z0-9._-]+$ ]]; then
   exit 1
 fi
 
-case "$KERNEL_BRANCH" in
-  android16-6.12-2025-06)
-    KMI_GEN="android16-5"
-    KMI_LABEL="KMI5-HyperOS3"
-    ;;
-  android16-6.12-2026-03)
-    KMI_GEN="android16-6"
-    KMI_LABEL="KMI6-HyperOS4"
-    ;;
-  *)
-    echo "[ERROR] Unsupported KERNEL_BRANCH '${KERNEL_BRANCH}' (expected android16-6.12-2026-03 or android16-6.12-2025-06)." >&2
+for flag_name in ADIOS_ENABLE BBRV3_ENABLE; do
+  flag_val="${!flag_name}"
+  if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
+    echo "[ERROR] Invalid ${flag_name}='${flag_val}' (expected 'true' or 'false')." >&2
     exit 1
-    ;;
-esac
+  fi
+done
+
+resolve_nezha_branch_meta "$KERNEL_BRANCH"
 
 CLEAN_SUFFIX="${KERNEL_SUFFIX#-}"
 if [[ "$CLEAN_SUFFIX" =~ ^android16-[0-9]+ ]]; then
@@ -63,8 +62,8 @@ kcfg() {
 
 echo "[+] Configuring minimal KMI-safe gki_defconfig (branch=${KERNEL_BRANCH}, KMI=${KMI_LABEL}, LOCALVERSION=-${CLEAN_SUFFIX}, BBRV3=${BBRV3_ENABLE}, ADIOS=${ADIOS_ENABLE})..."
 
-# Core ABI / KMI red lines (Option 1: LTO_NONE + GENDWARFKSYMS + DWARF5 + RFKILL=m + ZRAM=m)
-# + minimal native network / MGLRU / power / tmpfs options for NezhaTuner v2.2.0
+# Core ABI / KMI red lines (LTO_NONE + GENDWARFKSYMS + DWARF5 + RFKILL=m + ZRAM=m)
+# + native network / EROFS / MGLRU / power / tmpfs options for NezhaControl ROM
 # + explicit disable of KSU and unintended cctv18 extras
 kcfg \
   --set-str LOCALVERSION "-${CLEAN_SUFFIX}" \
@@ -85,6 +84,8 @@ kcfg \
   --enable STACKPROTECTOR_STRONG \
   --enable CC_OPTIMIZE_FOR_PERFORMANCE \
   --enable KASAN_HW_TAGS \
+  --enable KFENCE \
+  --enable SOFTLOCKUP_DETECTOR \
   --enable KPROBES \
   --enable HZ_250 \
   --enable PREEMPT \
@@ -93,6 +94,9 @@ kcfg \
   --disable WQ_WATCHDOG \
   --disable PID_IN_CONTEXTIDR \
   --enable SERIAL_AMBA_PL011_CONSOLE \
+  --enable EROFS_FS \
+  --enable EROFS_FS_ZIP \
+  --enable LZ4_DECOMPRESS \
   --enable TCP_CONG_ADVANCED \
   --enable TCP_CONG_CUBIC \
   --enable TCP_CONG_BBR \
@@ -137,7 +141,7 @@ else
   echo "[+] KMI-Safe BBRv3 disabled (BBRV3_ENABLE=${BBRV3_ENABLE})."
 fi
 
-# Optional ADIOS I/O scheduler (disabled by default for clean boot baseline)
+# Optional ADIOS I/O scheduler (auto-detects branch Kconfig support)
 ADIOS_EFFECTIVE="false"
 if [[ "$ADIOS_ENABLE" == "true" ]] && \
    [[ -f "$COMMON_DIR/block/Kconfig.iosched" ]] && \
