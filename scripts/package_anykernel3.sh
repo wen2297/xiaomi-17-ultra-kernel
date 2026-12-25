@@ -73,6 +73,21 @@ verify_dot_config() {
     }
   fi
 
+  if grep -Eq '(^CONFIG_EROFS_FS_PCPU_KTHREAD=|^# CONFIG_EROFS_FS_PCPU_KTHREAD is not set$)' "$dot_config"; then
+    grep -Fxq 'CONFIG_EROFS_FS_PCPU_KTHREAD=y' "$dot_config" || {
+      echo "[ERROR] CONFIG_EROFS_FS_PCPU_KTHREAD is supported by this branch Kconfig but not set to =y in .config!" >&2
+      exit 1
+    }
+    if grep -Eq '(^CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI=|^# CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI is not set$)' "$dot_config"; then
+      grep -Fxq 'CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI=y' "$dot_config" || {
+        echo "[ERROR] CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI is supported by this branch Kconfig but not set to =y in .config!" >&2
+        exit 1
+      }
+    fi
+  else
+    echo "    [INFO] CONFIG_EROFS_FS_PCPU_KTHREAD not defined in this branch Kconfig; skipping optional check."
+  fi
+
   if [[ "$BBRV3_ENABLE" == "true" ]]; then
     grep -Fxq 'CONFIG_TCP_CONG_BBR3=y' "$dot_config" || { echo "[ERROR] CONFIG_TCP_CONG_BBR3=y missing when BBRV3_ENABLE=true!" >&2; exit 1; }
   elif grep -Eq '^CONFIG_TCP_CONG_BBR3=[ym]$' "$dot_config"; then

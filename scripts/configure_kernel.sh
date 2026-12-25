@@ -83,6 +83,7 @@ kcfg \
   --module ZRAM \
   --enable STACKPROTECTOR_STRONG \
   --enable CC_OPTIMIZE_FOR_PERFORMANCE \
+  --disable CC_OPTIMIZE_FOR_SIZE \
   --enable KASAN_HW_TAGS \
   --enable KFENCE \
   --enable SOFTLOCKUP_DETECTOR \
@@ -126,6 +127,18 @@ kcfg \
   --disable IP6_NF_NAT \
   --disable IP6_NF_TARGET_MASQUERADE \
   --disable SYSVIPC
+
+# EROFS per-CPU high-priority async decompression kthreads (enable if present in branch Kconfig)
+if [[ -f "$COMMON_DIR/fs/erofs/Kconfig" ]] && \
+   grep -Eq '^config EROFS_FS_PCPU_KTHREAD([[:space:]]|$)' "$COMMON_DIR/fs/erofs/Kconfig"; then
+  kcfg --enable EROFS_FS_PCPU_KTHREAD
+  if grep -Eq '^config EROFS_FS_PCPU_KTHREAD_HIPRI([[:space:]]|$)' "$COMMON_DIR/fs/erofs/Kconfig"; then
+    kcfg --enable EROFS_FS_PCPU_KTHREAD_HIPRI
+  fi
+  echo "[+] EROFS per-CPU high-priority decompression kthreads enabled."
+else
+  echo "[INFO] EROFS_FS_PCPU_KTHREAD not present in fs/erofs/Kconfig on this branch, skipping."
+fi
 
 # Optional KMI-Safe BBRv3 (boot default remains strictly cubic + fq_codel)
 if [[ "$BBRV3_ENABLE" == "true" ]]; then
