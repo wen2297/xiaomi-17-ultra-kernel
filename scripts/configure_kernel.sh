@@ -102,9 +102,9 @@ kcfg \
   --enable TCP_CONG_CUBIC \
   --enable TCP_CONG_BBR \
   --enable TCP_CONG_WESTWOOD \
-  --enable DEFAULT_CUBIC \
-  --disable DEFAULT_BBR \
-  --set-str DEFAULT_TCP_CONG "cubic" \
+  --disable DEFAULT_CUBIC \
+  --enable DEFAULT_BBR \
+  --set-str DEFAULT_TCP_CONG "bbr" \
   --enable NET_SCH_FQ \
   --enable NET_SCH_FQ_CODEL \
   --enable NET_SCH_PIE \
@@ -128,6 +128,14 @@ kcfg \
   --disable IP6_NF_TARGET_MASQUERADE \
   --disable SYSVIPC
 
+# KMI-safe Transparent Hugepages: set MADVISE ONLY if upstream gki_defconfig already enables THP
+if grep -Fxq 'CONFIG_TRANSPARENT_HUGEPAGE=y' "$DEFCONFIG"; then
+  kcfg --enable TRANSPARENT_HUGEPAGE_MADVISE --disable TRANSPARENT_HUGEPAGE_ALWAYS
+  echo "[+] Upstream THP detected (CONFIG_TRANSPARENT_HUGEPAGE=y); enforced CONFIG_TRANSPARENT_HUGEPAGE_MADVISE=y."
+else
+  echo "[INFO] CONFIG_TRANSPARENT_HUGEPAGE is not enabled in upstream gki_defconfig; skipping THP_MADVISE to protect KMI (mm_struct)."
+fi
+
 # EROFS per-CPU high-priority async decompression kthreads (enable if present in branch Kconfig)
 if [[ -f "$COMMON_DIR/fs/erofs/Kconfig" ]] && \
    grep -Eq '^config EROFS_FS_PCPU_KTHREAD([[:space:]]|$)' "$COMMON_DIR/fs/erofs/Kconfig"; then
@@ -140,7 +148,7 @@ else
   echo "[INFO] EROFS_FS_PCPU_KTHREAD not present in fs/erofs/Kconfig on this branch, skipping."
 fi
 
-# Optional KMI-Safe BBRv3 (boot default remains strictly cubic + fq_codel)
+# Optional KMI-Safe BBRv3 (registered as "bbr3"; boot default is mainline "bbr" + fq_codel)
 if [[ "$BBRV3_ENABLE" == "true" ]]; then
   if [[ ! -f "$COMMON_DIR/net/ipv4/tcp_bbr3.c" ]] || \
      ! grep -q '^config TCP_CONG_BBR3' "$COMMON_DIR/net/ipv4/Kconfig"; then
@@ -148,7 +156,7 @@ if [[ "$BBRV3_ENABLE" == "true" ]]; then
     exit 1
   fi
   kcfg --enable TCP_CONG_BBR3
-  echo "[+] KMI-Safe BBRv3 (CONFIG_TCP_CONG_BBR3=y) enabled; boot default remains cubic."
+  echo "[+] KMI-Safe BBRv3 (CONFIG_TCP_CONG_BBR3=y, algo='bbr3') enabled; boot default is 'bbr'."
 else
   kcfg --disable TCP_CONG_BBR3
   echo "[+] KMI-Safe BBRv3 disabled (BBRV3_ENABLE=${BBRV3_ENABLE})."

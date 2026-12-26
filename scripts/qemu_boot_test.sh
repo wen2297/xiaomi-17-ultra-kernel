@@ -184,8 +184,8 @@ if [ "$BBRV3_ENABLE" = "true" ]; then
   fi
   /bin/busybox echo "TCP_CONG_BBR3_SWITCH=$(/bin/busybox cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || /bin/busybox echo n/a)"
   /bin/busybox echo "BBR3_PARAM_BETA=$(/bin/busybox cat /sys/module/tcp_bbr3/parameters/bbr3_beta 2>/dev/null || /bin/busybox echo n/a)"
-  if ! /bin/busybox sysctl -w net.ipv4.tcp_congestion_control=cubic >/dev/null 2>&1; then
-    /bin/busybox echo cubic > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true
+  if ! /bin/busybox sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1; then
+    /bin/busybox echo bbr > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true
   fi
   /bin/busybox echo "TCP_CONG_BBR3_RESTORE=$(/bin/busybox cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || /bin/busybox echo n/a)"
 fi
@@ -251,8 +251,8 @@ if ! grep -Fq 'NEZHA_QEMU_BOOT_OK' "$LOG_OUT"; then
   FAIL=1
 fi
 
-if ! grep -Fxq 'TCP_CONG_CUR=cubic' "$LOG_OUT"; then
-  echo "[ERROR] QEMU smoke test FAILED: boot default tcp_congestion_control is not 'cubic'!" >&2
+if ! grep -Fxq 'TCP_CONG_CUR=bbr' "$LOG_OUT"; then
+  echo "[ERROR] QEMU smoke test FAILED: boot default tcp_congestion_control is not 'bbr'!" >&2
   FAIL=1
 fi
 
@@ -276,8 +276,8 @@ if [[ "$BBRV3_ENABLE" == "true" ]]; then
     echo "[ERROR] QEMU smoke test FAILED: /sys/module/tcp_bbr3/parameters/bbr3_beta did not read default 179!" >&2
     FAIL=1
   fi
-  if ! grep -Fxq 'TCP_CONG_BBR3_RESTORE=cubic' "$LOG_OUT"; then
-    echo "[ERROR] QEMU smoke test FAILED: failed restoring tcp_congestion_control back to 'cubic'!" >&2
+  if ! grep -Fxq 'TCP_CONG_BBR3_RESTORE=bbr' "$LOG_OUT"; then
+    echo "[ERROR] QEMU smoke test FAILED: failed restoring tcp_congestion_control back to 'bbr'!" >&2
     FAIL=1
   fi
 else

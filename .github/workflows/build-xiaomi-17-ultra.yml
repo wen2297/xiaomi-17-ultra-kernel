@@ -17,7 +17,7 @@ on:
         type: string
         default: 'android16-6-nezha'
       bbrv3_enable:
-        description: '啟用 KMI-Safe BBRv3 (tcp_bbr3)，不改動核心網路結構體佈局，與原生 cubic/bbr/westwood 並存，預設維持 cubic'
+        description: '啟用 KMI-Safe BBRv3 (tcp_bbr3)，不改動核心網路結構體佈局，與原生 cubic/bbr/westwood 並存（開機預設為原生 bbr，bbr3 供執行期切換）'
         required: true
         type: boolean
         default: true
@@ -486,7 +486,7 @@ jobs:
           - **基礎來源**：\`cctv18/android_gki_kernel_common\`（\`${{ inputs.kernel_branch }}\` / \`${KERNEL_RELEASE}\` / **${KMI_LABEL}**）
           - **Root 模式**：**No-KSU (Pure Boot)** — 保留您裝置 \`init_boot\` 既有 Root（KernelSU LKM / Magisk / APatch），避免雙重鉤子衝突；本倉庫僅產出純淨內核，使用者空間統一由 **\`NezhaControl\` ROM** 端接管。
           - **ABI / KMI 一致性**：嚴格保持原生 \`LTO=none\` + \`GENDWARFKSYMS --stable\` + \`DWARF5\` + \`RFKILL=m\` + \`ZRAM=m\` + \`EROFS_FS_ZIP=y\` + \`LZ4_DECOMPRESS=y\`，確保核心符號 CRC 與原廠 \`vendor_dlkm\` / \`system_dlkm\` 相容。
-          - **功能開關**：\`BBRv3=${BBRV3_ENABLE:-false}\`（零 ABI 變動 \`tcp_bbr3\`、預設維持 \`cubic\`）、\`ADIOS=${ADIOS_EFFECTIVE:-false}\`、\`LZ4/ZSTD(實驗)=${LZ4_ZSTD_ENABLE:-false}\` + 原生 \`cubic\`/\`bbr\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`fq_pie\`/\`cake\` + \`MGLRU\` + \`WQ_WATCHDOG=n\` / \`PID_IN_CONTEXTIDR=n\` + 小米 SM8850 必要 DRM 修復。
+          - **功能開關**：\`BBRv3=${BBRV3_ENABLE:-false}\`（零 ABI 變動 \`tcp_bbr3\`、開機預設為原生 \`bbr\`）、\`ADIOS=${ADIOS_EFFECTIVE:-false}\`、\`LZ4/ZSTD(實驗)=${LZ4_ZSTD_ENABLE:-false}\` + 原生 \`bbr\`/\`cubic\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`fq_pie\`/\`cake\` + \`MGLRU\`（預設啟用）+ \`WQ_POWER_EFFICIENT_DEFAULT=y\` + \`WQ_WATCHDOG=n\` / \`PID_IN_CONTEXTIDR=n\` + 小米 SM8850 必要 DRM 修復。
           - **三層防死機驗證**：
             1. **第 1 層**：Image 二進位/大小檢查 + \`LTO_NONE\` / \`GENDWARFKSYMS --stable\` / \`MODVERSIONS\` / \`EROFS_FS_ZIP\` + \`LZ4_DECOMPRESS\` / \`vmlinux.symvers\`（\`vendor_data_pad\` ABI CRC 與選用 \`configs/kmi_expected_crc.txt\`）驗證。
             2. **第 2 層**：CI **QEMU ARM64** 免 \`sudo\` 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`cubic/bbr/westwood\`、啟用時驗證 \`bbr3\` sysctl/參數節點、\`adios\` 排程器註冊與零 Panic/Oops）。

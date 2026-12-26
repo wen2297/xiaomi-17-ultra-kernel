@@ -48,8 +48,8 @@ verify_dot_config() {
     CONFIG_TCP_CONG_CUBIC=y \
     CONFIG_TCP_CONG_BBR=y \
     CONFIG_TCP_CONG_WESTWOOD=y \
-    CONFIG_DEFAULT_CUBIC=y \
-    'CONFIG_DEFAULT_TCP_CONG="cubic"' \
+    CONFIG_DEFAULT_BBR=y \
+    'CONFIG_DEFAULT_TCP_CONG="bbr"' \
     CONFIG_NET_SCH_FQ=y \
     CONFIG_NET_SCH_FQ_CODEL=y \
     CONFIG_NET_SCH_FQ_PIE=y \
@@ -71,6 +71,19 @@ verify_dot_config() {
       echo "[ERROR] Mandatory ${KERNEL_BRANCH} GKI option CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX=1024 missing in .config!" >&2
       exit 1
     }
+  fi
+
+  if grep -Fxq 'CONFIG_TRANSPARENT_HUGEPAGE=y' "$dot_config"; then
+    grep -Fxq 'CONFIG_TRANSPARENT_HUGEPAGE_MADVISE=y' "$dot_config" || {
+      echo "[ERROR] CONFIG_TRANSPARENT_HUGEPAGE=y is enabled but CONFIG_TRANSPARENT_HUGEPAGE_MADVISE=y is missing in .config!" >&2
+      exit 1
+    }
+    if grep -Fxq 'CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS=y' "$dot_config"; then
+      echo "[ERROR] CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS=y unexpectedly enabled (expected MADVISE)!" >&2
+      exit 1
+    fi
+  else
+    echo "    [INFO] CONFIG_TRANSPARENT_HUGEPAGE not enabled in .config; skipping THP_MADVISE check."
   fi
 
   if grep -Eq '(^CONFIG_EROFS_FS_PCPU_KTHREAD=|^# CONFIG_EROFS_FS_PCPU_KTHREAD is not set$)' "$dot_config"; then
@@ -114,7 +127,7 @@ verify_dot_config() {
 
   # Subsystems forbidden as BOTH =y and =m
   local forbidden_hit
-  forbidden_hit="$(grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LTO_CLANG_THIN|CONFIG_LTO_CLANG_FULL|CONFIG_GENKSYMS|CONFIG_WQ_WATCHDOG|CONFIG_PID_IN_CONTEXTIDR|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_BBR3|CONFIG_TRIM_UNUSED_KSYMS|CONFIG_MODULE_SIG_FORCE|CONFIG_MODULE_SIG_PROTECT|CONFIG_REKERNEL|CONFIG_REKERNEL_NETWORK|CONFIG_BBG|CONFIG_TCP_CONG_BRUTAL|CONFIG_IP_SET|CONFIG_IP6_NF_NAT|CONFIG_IP6_NF_TARGET_MASQUERADE|CONFIG_SYSVIPC)=[ym]$' "$dot_config" || true)"
+  forbidden_hit="$(grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LTO_CLANG_THIN|CONFIG_LTO_CLANG_FULL|CONFIG_GENKSYMS|CONFIG_WQ_WATCHDOG|CONFIG_PID_IN_CONTEXTIDR|CONFIG_DEFAULT_BBR3|CONFIG_TRIM_UNUSED_KSYMS|CONFIG_MODULE_SIG_FORCE|CONFIG_MODULE_SIG_PROTECT|CONFIG_REKERNEL|CONFIG_REKERNEL_NETWORK|CONFIG_BBG|CONFIG_TCP_CONG_BRUTAL|CONFIG_IP_SET|CONFIG_IP6_NF_NAT|CONFIG_IP6_NF_TARGET_MASQUERADE|CONFIG_SYSVIPC)=[ym]$' "$dot_config" || true)"
   if [[ -n "$forbidden_hit" ]]; then
     echo "[ERROR] Forbidden option(s) unexpectedly enabled in .config:" >&2
     echo "$forbidden_hit" >&2
@@ -279,8 +292,8 @@ sed \
   "$REPO_ROOT/anykernel3/anykernel.sh" > "$AK3_DIR/anykernel.sh"
 
 BUILD_TIME="$(TZ='Asia/Taipei' date +'%Y-%m-%d %H:%M:%S %Z')"
-QEMU_ALGO_SUMMARY="cubic/bbr/westwood"
-[[ "$BBRV3_ENABLE" == "true" ]] && QEMU_ALGO_SUMMARY="cubic/bbr/bbr3/westwood (+ bbr3<->cubic sysctl & params verified)"
+QEMU_ALGO_SUMMARY="cubic/bbr/westwood (default=bbr)"
+[[ "$BBRV3_ENABLE" == "true" ]] && QEMU_ALGO_SUMMARY="cubic/bbr/bbr3/westwood (default=bbr, bbr3<->bbr sysctl & params verified)"
 [[ "$ADIOS_EFFECTIVE" == "true" ]] && QEMU_ALGO_SUMMARY="${QEMU_ALGO_SUMMARY} + adios registered"
 
 LZ4_ZSTD_DESC="${LZ4_ZSTD_ENABLE}"
@@ -301,8 +314,8 @@ ABI & Security Gates:
   - AnyKernel3 Strictly Boot-Only (nezha locked, 1M-block pre-flash boot backup, never touches init_boot): enabled
 Feature Flags:
   - Built-in KernelSU: false (No-KSU)
-  - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (zero struct ABI changes, runtime params in /sys/module/tcp_bbr3/parameters/, default remains cubic)
-  - Native Network + Memory: cubic (default), bbr, westwood + fq_codel (default), fq, fq_pie, cake + MGLRU + WQ_POWER_EFFICIENT_DEFAULT
+  - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (zero struct ABI changes, runtime params in /sys/module/tcp_bbr3/parameters/, algo='bbr3')
+  - Native Network + Memory: bbr (default), cubic, westwood + fq_codel (default), fq, fq_pie, cake + MGLRU (default-on) + WQ_POWER_EFFICIENT_DEFAULT
   - KMI-Safe Tuning: CC_OPTIMIZE_FOR_PERFORMANCE (-O2), CPU_IDLE_GOV_TEO, WQ_WATCHDOG=n, PID_IN_CONTEXTIDR=n
   - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
   - LZ4 / ZSTD Patches: ${LZ4_ZSTD_DESC}
