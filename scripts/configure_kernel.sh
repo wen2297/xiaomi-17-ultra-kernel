@@ -169,7 +169,6 @@ else
 fi
 
 if [[ -n "${GITHUB_ENV:-}" ]]; then
-  echo "KMI_GEN=${KMI_GEN}" >> "$GITHUB_ENV"
   echo "KMI_LABEL=${KMI_LABEL}" >> "$GITHUB_ENV"
   echo "ADIOS_EFFECTIVE=${ADIOS_EFFECTIVE}" >> "$GITHUB_ENV"
 fi

@@ -262,9 +262,7 @@ jobs:
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
           KMI_LABEL: ${{ env.KMI_LABEL }}
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
-          ADIOS_ENABLE: ${{ inputs.adios_enable }}
           ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}
-          LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
         run: |
           source "$GITHUB_WORKSPACE/configs/sm8850_base.env"
           WORKDIR="$GITHUB_WORKSPACE/kernel_workspace"
@@ -394,10 +392,8 @@ jobs:
           retention-days: 7
 
       - name: Layer 1 Gate & package AnyKernel3 + raw Image
-        id: package
         env:
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
-          KMI_LABEL: ${{ env.KMI_LABEL }}
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
           ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}
