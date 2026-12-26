@@ -16,6 +16,7 @@ resolve_nezha_branch_meta "$KERNEL_BRANCH"
 
 ADIOS_ENABLE="${ADIOS_ENABLE:-false}"
 ADIOS_EFFECTIVE="${ADIOS_EFFECTIVE:-false}"
+RCU_LAZY_EFFECTIVE="${RCU_LAZY_EFFECTIVE:-auto}"
 BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
 LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-false}"
 
@@ -84,6 +85,26 @@ verify_dot_config() {
     fi
   else
     echo "    [INFO] CONFIG_TRANSPARENT_HUGEPAGE not enabled in .config; skipping THP_MADVISE check."
+  fi
+
+  if [[ "$RCU_LAZY_EFFECTIVE" == "true" ]] || \
+     { [[ "$RCU_LAZY_EFFECTIVE" == "auto" ]] && grep -Fxq 'CONFIG_RCU_LAZY=y' "$dot_config"; }; then
+    grep -Fxq 'CONFIG_RCU_LAZY=y' "$dot_config" || {
+      echo "[ERROR] CONFIG_RCU_LAZY=y missing in .config when RCU_LAZY_EFFECTIVE=true!" >&2
+      exit 1
+    }
+    grep -Fxq '# CONFIG_RCU_LAZY_DEFAULT_OFF is not set' "$dot_config" || {
+      echo "[ERROR] '# CONFIG_RCU_LAZY_DEFAULT_OFF is not set' missing in .config (RCU Lazy must be default-on)!" >&2
+      exit 1
+    }
+  elif [[ "$RCU_LAZY_EFFECTIVE" == "false" ]]; then
+    if grep -Fxq 'CONFIG_RCU_LAZY=y' "$dot_config"; then
+      echo "[ERROR] CONFIG_RCU_LAZY=y unexpectedly enabled when RCU_LAZY_EFFECTIVE=false (KMI protection)!" >&2
+      exit 1
+    fi
+    echo "    [INFO] CONFIG_RCU_LAZY skipped on upstream baseline without RCU_LAZY (KMI protection)."
+  else
+    echo "    [INFO] CONFIG_RCU_LAZY not enabled in .config; skipping RCU_LAZY_DEFAULT_OFF check."
   fi
 
   if grep -Eq '(^CONFIG_EROFS_FS_PCPU_KTHREAD=|^# CONFIG_EROFS_FS_PCPU_KTHREAD is not set$)' "$dot_config"; then
@@ -316,7 +337,7 @@ Feature Flags:
   - Built-in KernelSU: false (No-KSU)
   - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (zero struct ABI changes, runtime params in /sys/module/tcp_bbr3/parameters/, algo='bbr3')
   - Native Network + Memory: bbr (default), cubic, westwood + fq_codel (default), fq, fq_pie, cake + MGLRU (default-on) + WQ_POWER_EFFICIENT_DEFAULT
-  - KMI-Safe Tuning: CC_OPTIMIZE_FOR_PERFORMANCE (-O2), CPU_IDLE_GOV_TEO, WQ_WATCHDOG=n, PID_IN_CONTEXTIDR=n
+  - KMI-Safe Tuning: CC_OPTIMIZE_FOR_PERFORMANCE (-O2), CPU_IDLE_GOV_TEO, WQ_WATCHDOG=n, PID_IN_CONTEXTIDR=n, RCU_LAZY=${RCU_LAZY_EFFECTIVE}
   - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
   - LZ4 / ZSTD Patches: ${LZ4_ZSTD_DESC}
   - Userspace Control: Pure Kernel — controlled by NezhaControl ROM

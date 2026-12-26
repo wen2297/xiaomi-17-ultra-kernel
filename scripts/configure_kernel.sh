@@ -136,6 +136,16 @@ else
   echo "[INFO] CONFIG_TRANSPARENT_HUGEPAGE is not enabled in upstream gki_defconfig; skipping THP_MADVISE to protect KMI (mm_struct)."
 fi
 
+# KMI-safe RCU Lazy: enforce default-on ONLY if upstream gki_defconfig already enables CONFIG_RCU_LAZY=y
+RCU_LAZY_EFFECTIVE="false"
+if grep -Fxq 'CONFIG_RCU_LAZY=y' "$DEFCONFIG"; then
+  kcfg --enable RCU_LAZY --disable RCU_LAZY_DEFAULT_OFF
+  RCU_LAZY_EFFECTIVE="true"
+  echo "[+] Upstream RCU Lazy detected (CONFIG_RCU_LAZY=y); enforced default-on (CONFIG_RCU_LAZY_DEFAULT_OFF=n)."
+else
+  echo "[INFO] CONFIG_RCU_LAZY is not enabled in upstream gki_defconfig; skipping RCU_LAZY to protect KMI (rcu_data/rcu_segcblist)."
+fi
+
 # EROFS per-CPU high-priority async decompression kthreads (enable if present in branch Kconfig)
 if [[ -f "$COMMON_DIR/fs/erofs/Kconfig" ]] && \
    grep -Eq '^config EROFS_FS_PCPU_KTHREAD([[:space:]]|$)' "$COMMON_DIR/fs/erofs/Kconfig"; then
@@ -179,6 +189,7 @@ fi
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "KMI_LABEL=${KMI_LABEL}" >> "$GITHUB_ENV"
   echo "ADIOS_EFFECTIVE=${ADIOS_EFFECTIVE}" >> "$GITHUB_ENV"
+  echo "RCU_LAZY_EFFECTIVE=${RCU_LAZY_EFFECTIVE}" >> "$GITHUB_ENV"
 fi
 
-echo "[+] Minimal gki_defconfig configured cleanly (LTO_NONE + GENDWARFKSYMS, RFKILL=m, ZRAM=m, KSU=n, BBRv3=${BBRV3_ENABLE}, ADIOS=${ADIOS_EFFECTIVE})."
+echo "[+] Minimal gki_defconfig configured cleanly (LTO_NONE + GENDWARFKSYMS, RFKILL=m, ZRAM=m, KSU=n, BBRv3=${BBRV3_ENABLE}, ADIOS=${ADIOS_EFFECTIVE}, RCU_LAZY=${RCU_LAZY_EFFECTIVE})."
