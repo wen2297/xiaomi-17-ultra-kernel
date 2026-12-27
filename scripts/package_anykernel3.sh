@@ -312,6 +312,17 @@ sed \
   -e "s|__ROOT_BANNER__|${ROOT_BANNER}|g" \
   "$REPO_ROOT/anykernel3/anykernel.sh" > "$AK3_DIR/anykernel.sh"
 
+# Write KMI generation tag for AnyKernel3 pre-flash guard (android16-6 / android16-5)
+EXPECTED_KMI_TAG="${KMI_GEN:-}"
+if [[ -z "$EXPECTED_KMI_TAG" ]]; then
+  case "$KMI_LABEL" in
+    KMI6*) EXPECTED_KMI_TAG="android16-6" ;;
+    KMI5*) EXPECTED_KMI_TAG="android16-5" ;;
+    *)     EXPECTED_KMI_TAG="unknown" ;;
+  esac
+fi
+printf '%s\n' "$EXPECTED_KMI_TAG" > "$AK3_DIR/kmi_gen.txt"
+
 BUILD_TIME="$(TZ='Asia/Taipei' date +'%Y-%m-%d %H:%M:%S %Z')"
 QEMU_ALGO_SUMMARY="cubic/bbr/westwood (default=bbr)"
 [[ "$BBRV3_ENABLE" == "true" ]] && QEMU_ALGO_SUMMARY="cubic/bbr/bbr3/westwood (default=bbr, bbr3<->bbr sysctl & params verified)"
@@ -324,6 +335,7 @@ cat > "$AK3_DIR/BUILD_INFO.txt" <<EOF
 Device: ${DEVICE_MODEL} (${DEVICE_CODENAME}) / ${SOC_PLATFORM}
 Edition: ${VARIANT_TITLE} (${KMI_LABEL})
 Source Tree: ${GKI_COMMON_REPO} (${KERNEL_BRANCH})
+UPSTREAM_SHA=${UPSTREAM_SHA:-unknown}
 Kernel Release: ${KERNEL_RELEASE}
 Kernel Banner: ${KERNEL_BANNER}
 Root Mode: No-KSU (Pure Boot — preserves init_boot LKM / Magisk / APatch Root)
@@ -332,7 +344,7 @@ ABI & Security Gates:
   - KMI Symbol CRCs: module_layout=${MODULE_LAYOUT_CRC:-unknown}, vendor_data_pad=${VENDOR_DATA_PAD_CRC:-unknown}, LZ4_decompress_safe=${LZ4_DECOMPRESS_CRC:-unknown}
   - EROFS & Security: EROFS_FS=y, EROFS_FS_ZIP=y, LZ4_DECOMPRESS=y, StackProtector Strong + KASAN HW Tags + KFENCE
   - QEMU ARM64 Boot Smoke Test: verified (NEZHA_QEMU_BOOT_OK + ${QEMU_ALGO_SUMMARY})
-  - AnyKernel3 Strictly Boot-Only (nezha locked, 1M-block pre-flash boot backup, never touches init_boot): enabled
+  - AnyKernel3 Strictly Boot-Only (nezha locked, KMI gen guard, 1M-block pre-flash boot backup + boot_known_good.img, never touches init_boot): enabled
 Feature Flags:
   - Built-in KernelSU: false (No-KSU)
   - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (zero struct ABI changes, runtime params in /sys/module/tcp_bbr3/parameters/, algo='bbr3')
@@ -357,7 +369,7 @@ popd >/dev/null
 
 unzip -t "$ZIP_PATH" >/dev/null
 ZIP_LIST="$(unzip -l "$ZIP_PATH")"
-for req in 'META-INF/com/google/android/update-binary' 'tools/ak3-core.sh' 'tools/busybox' 'tools/magiskboot' 'tools/magiskpolicy' 'anykernel.sh' 'Image'; do
+for req in 'META-INF/com/google/android/update-binary' 'tools/ak3-core.sh' 'tools/busybox' 'tools/magiskboot' 'tools/magiskpolicy' 'anykernel.sh' 'kmi_gen.txt' 'Image'; do
   grep -Fq "$req" <<<"$ZIP_LIST" || { echo "[ERROR] Zip missing $req" >&2; exit 1; }
 done
 
@@ -369,6 +381,7 @@ cat > "$DIST_DIR/META.env" <<EOF
 KMI_LABEL=${KMI_LABEL}
 BASE_VER=${BASE_VER}
 KERNEL_RELEASE=${KERNEL_RELEASE}
+UPSTREAM_SHA=${UPSTREAM_SHA:-unknown}
 ZIP_NAME=${ZIP_NAME}
 BBRV3_ENABLE=${BBRV3_ENABLE}
 ADIOS_EFFECTIVE=${ADIOS_EFFECTIVE}

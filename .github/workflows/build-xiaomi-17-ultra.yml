@@ -129,11 +129,12 @@ jobs:
 
           UPSTREAM_SHA="$(git ls-remote "$GKI_COMMON_REPO" "refs/heads/${KERNEL_BRANCH}" 2>/dev/null | awk 'NR==1 {print substr($1,1,12)}' || true)"
           [[ -n "$UPSTREAM_SHA" ]] || UPSTREAM_SHA="head"
-          LOCAL_HASH="$(sha256sum scripts/configure_kernel.sh scripts/apply_patches.sh patches/net/* patches/xiaomi-sm8850/* patches/zram/* | sha256sum | cut -c1-12)"
+          LOCAL_HASH="$(sha256sum .github/workflows/build-xiaomi-17-ultra.yml configs/sm8850_base.env scripts/configure_kernel.sh scripts/apply_patches.sh patches/net/* patches/xiaomi-sm8850/* patches/zram/* | sha256sum | cut -c1-12)"
 
           CACHE_PREFIX="nezha-cctv18-v6-${KERNEL_BRANCH}-${CCACHE_FLAVOR}-bbrv3-${BBRV3_ENABLE}-adios-${ADIOS_ENABLE}-lz4-${LZ4_ZSTD_ENABLE}"
           CCACHE_KEY="ccache-${CACHE_PREFIX}-${UPSTREAM_SHA}-${LOCAL_HASH}"
           echo "    ccache exact key: ${CCACHE_KEY}"
+          echo "UPSTREAM_SHA=${UPSTREAM_SHA}" >> "$GITHUB_ENV"
           echo "CCACHE_DIR=$HOME/.ccache-${CACHE_PREFIX}" >> "$GITHUB_ENV"
           echo "CCACHE_KEY=${CCACHE_KEY}" >> "$GITHUB_ENV"
           echo "CCACHE_RESTORE_PREFIX=ccache-${CACHE_PREFIX}-" >> "$GITHUB_ENV"
@@ -394,6 +395,7 @@ jobs:
       - name: Layer 1 Gate & package AnyKernel3 + raw Image
         env:
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
+          UPSTREAM_SHA: ${{ env.UPSTREAM_SHA }}
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
           ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}

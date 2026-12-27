@@ -44,6 +44,26 @@ if [ -z "${BLOCK:-}" ] || [ ! -e "$BLOCK" ]; then
     abort "Anti-Brick Abort: Target boot block device ($BLOCK) not found!";
 fi
 
+# Layer 3 Anti-Brick: KMI5 / KMI6 generation guard before backup/split_boot/flash_boot
+KMI_GEN_FILE="${AKHOME:-${home:-.}}/kmi_gen.txt"
+if [ -s "$KMI_GEN_FILE" ]; then
+    EXPECTED_KMI="$(tr -d ' \t\r\n' < "$KMI_GEN_FILE" 2>/dev/null || true)"
+    CUR_UNAME="$(uname -r 2>/dev/null || true)"
+    if [ -n "$EXPECTED_KMI" ]; then
+        case "$CUR_UNAME" in
+            *android16-5*|*android16-6*)
+                case "$CUR_UNAME" in
+                    *"$EXPECTED_KMI"*) ;;
+                    *)
+                        ui_print "! KMI 世代不符：本包僅供 ${EXPECTED_KMI}，裝置目前為 ${CUR_UNAME}，已中止刷入！"
+                        abort
+                        ;;
+                esac
+                ;;
+        esac
+    fi
+fi
+
 # Layer 3 Anti-Brick: Mandatory pre-flash backup of resolved target boot partition ($BLOCK)
 BK_STAMP="$(date +'%Y%m%d-%H%M%S' 2>/dev/null || echo 'backup')"
 BK_NAME="nezha_boot${SLOT:-}_${BK_STAMP}.img"
@@ -58,9 +78,16 @@ if ! dd if="$BLOCK" of="${BK_DIR_ADB}/${BK_NAME}" bs=1048576 2>/dev/null || [ ! 
 fi
 ui_print "  -> Saved: ${BK_DIR_ADB}/${BK_NAME}";
 
-# Keep only the latest 3 backups in /data/adb/nezha_backups
+if [ ! -s "${BK_DIR_ADB}/boot_known_good.img" ]; then
+    if cp -f "${BK_DIR_ADB}/${BK_NAME}" "${BK_DIR_ADB}/boot_known_good.img" 2>/dev/null; then
+        ui_print "  -> Saved permanent baseline: ${BK_DIR_ADB}/boot_known_good.img";
+    fi
+fi
+
+# Keep only the latest 3 timestamped backups in /data/adb/nezha_backups (never deletes boot_known_good.img)
 # shellcheck disable=SC2012
 ls -1t "$BK_DIR_ADB"/nezha_boot*.img 2>/dev/null | sed -n '4,$p' | while IFS= read -r oldf; do
+    [ "$(basename "$oldf")" = "boot_known_good.img" ] && continue
     rm -f "$oldf" 2>/dev/null || true
 done
 
@@ -69,8 +96,14 @@ if [ -d "/sdcard/Download" ]; then
     mkdir -p "$BK_DIR_SD" 2>/dev/null || true
     if cp -f "${BK_DIR_ADB}/${BK_NAME}" "${BK_DIR_SD}/${BK_NAME}" 2>/dev/null; then
         ui_print "  -> Mirrored: ${BK_DIR_SD}/${BK_NAME}";
+        if [ ! -s "${BK_DIR_SD}/boot_known_good.img" ]; then
+            if cp -f "${BK_DIR_ADB}/${BK_NAME}" "${BK_DIR_SD}/boot_known_good.img" 2>/dev/null; then
+                ui_print "  -> Mirrored permanent baseline: ${BK_DIR_SD}/boot_known_good.img";
+            fi
+        fi
         # shellcheck disable=SC2012
         ls -1t "$BK_DIR_SD"/nezha_boot*.img 2>/dev/null | sed -n '4,$p' | while IFS= read -r oldf; do
+            [ "$(basename "$oldf")" = "boot_known_good.img" ] && continue
             rm -f "$oldf" 2>/dev/null || true
         done
     fi
