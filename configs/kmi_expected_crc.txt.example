@@ -1,0 +1,15 @@
+# Optional KMI symbol CRC regression lock template for scripts/package_anykernel3.sh
+#
+# Usage:
+#   1. Flash and verify a build on Xiaomi 17 Ultra (nezha) to confirm stability.
+#   2. Copy real CRCs from that build's out/vmlinux.symvers (or Module.symvers).
+#   3. Save as configs/kmi_expected_crc.txt (without .example).
+#
+# Format: <0xCRC> <symbol_name>   (lines starting with # are ignored)
+# Example symbols worth pinning (replace placeholders with real values):
+# 0x00000000 module_layout
+# 0x00000000 vendor_data_pad
+# 0x00000000 tcp_register_congestion_control
+# 0x00000000 tcp_unregister_congestion_control
+# 0x00000000 drm_atomic_helper_check_modeset
+# 0x00000000 LZ4_decompress_safe

@@ -17,7 +17,7 @@ on:
         type: string
         default: 'android16-6-nezha'
       bbrv3_enable:
-        description: '啟用 KMI-Safe BBRv3 (tcp_bbr3)，不改動核心網路結構體佈局，與原生 cubic/bbr/westwood 並存（開機預設為原生 bbr，bbr3 供執行期切換）'
+        description: '啟用 KMI-Safe BBRv3 (tcp_bbr3)，不改動核心網路結構體佈局；啟用時開機預設為 bbr3（與原生 bbr/cubic/westwood 並存）'
         required: true
         type: boolean
         default: true
@@ -127,13 +127,24 @@ jobs:
           fi
           resolve_nezha_branch_meta "$KERNEL_BRANCH"
 
-          UPSTREAM_SHA="$(git ls-remote "$GKI_COMMON_REPO" "refs/heads/${KERNEL_BRANCH}" 2>/dev/null | awk 'NR==1 {print substr($1,1,12)}' || true)"
-          [[ -n "$UPSTREAM_SHA" ]] || UPSTREAM_SHA="head"
-          LOCAL_HASH="$(sha256sum .github/workflows/build-xiaomi-17-ultra.yml configs/sm8850_base.env scripts/configure_kernel.sh scripts/apply_patches.sh patches/net/* patches/xiaomi-sm8850/* patches/zram/* | sha256sum | cut -c1-12)"
+          FULL_UPSTREAM_SHA="$(git ls-remote "$GKI_COMMON_REPO" "refs/heads/${KERNEL_BRANCH}" 2>/dev/null | awk 'NR==1 {print $1}' || true)"
+          if [[ "$FULL_UPSTREAM_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            UPSTREAM_SHA="${FULL_UPSTREAM_SHA:0:12}"
+          else
+            FULL_UPSTREAM_SHA=""
+            UPSTREAM_SHA="head"
+            echo "[WARN] Could not resolve exact 40-char commit SHA for ${KERNEL_BRANCH}; falling back to branch archive." >&2
+          fi
+
+          # Hash only compile-affecting workflow slice + env + scripts/patches so Release Notes edits never bust ccache
+          COMPILE_SLICE_HASH="$(awk '/- name: Pre-Flight Gate & Compile/,/- name: Save ccache/' .github/workflows/build-xiaomi-17-ultra.yml | sha256sum | cut -c1-12)"
+          LOCAL_HASH="$({ sha256sum configs/sm8850_base.env scripts/configure_kernel.sh scripts/apply_patches.sh patches/net/* patches/xiaomi-sm8850/* patches/zram/*; echo "compile-slice:${COMPILE_SLICE_HASH}"; } | sha256sum | cut -c1-12)"
 
           CACHE_PREFIX="nezha-cctv18-v6-${KERNEL_BRANCH}-${CCACHE_FLAVOR}-bbrv3-${BBRV3_ENABLE}-adios-${ADIOS_ENABLE}-lz4-${LZ4_ZSTD_ENABLE}"
           CCACHE_KEY="ccache-${CACHE_PREFIX}-${UPSTREAM_SHA}-${LOCAL_HASH}"
-          echo "    ccache exact key: ${CCACHE_KEY}"
+          echo "    Full upstream SHA: ${FULL_UPSTREAM_SHA:-unresolved}"
+          echo "    ccache exact key:  ${CCACHE_KEY}"
+          echo "FULL_UPSTREAM_SHA=${FULL_UPSTREAM_SHA}" >> "$GITHUB_ENV"
           echo "UPSTREAM_SHA=${UPSTREAM_SHA}" >> "$GITHUB_ENV"
           echo "CCACHE_DIR=$HOME/.ccache-${CACHE_PREFIX}" >> "$GITHUB_ENV"
           echo "CCACHE_KEY=${CCACHE_KEY}" >> "$GITHUB_ENV"
@@ -183,14 +194,20 @@ jobs:
             return 1
           }
 
-          echo "[+] Downloading cctv18 GKI (${KERNEL_BRANCH}) and SHA256-pinned LLVM Clang 19 r536225..."
+          echo "[+] Downloading cctv18 GKI (${KERNEL_BRANCH} @ ${UPSTREAM_SHA}) and SHA256-pinned LLVM Clang 19 r536225..."
           PIDS=()
 
           (
-            ZIP_URL="${GKI_COMMON_REPO}/archive/refs/heads/${KERNEL_BRANCH}.zip"
+            if [[ -n "${FULL_UPSTREAM_SHA:-}" ]]; then
+              ZIP_URL="${GKI_COMMON_REPO}/archive/${FULL_UPSTREAM_SHA}.zip"
+              EXTRACTED_DIR="android_gki_kernel_common-${FULL_UPSTREAM_SHA}"
+            else
+              ZIP_URL="${GKI_COMMON_REPO}/archive/refs/heads/${KERNEL_BRANCH}.zip"
+              EXTRACTED_DIR="android_gki_kernel_common-${KERNEL_BRANCH}"
+            fi
             dl_with_retry "$ZIP_URL" "common.zip" "GKI source"
             unzip -q "$WORKDIR/common.zip" -d "$WORKDIR"
-            mv "$WORKDIR/android_gki_kernel_common-${KERNEL_BRANCH}" "$WORKDIR/common"
+            mv "$WORKDIR/${EXTRACTED_DIR}" "$WORKDIR/common"
             rm -f "$WORKDIR/common.zip"
           ) &
           PIDS+=($!)
@@ -261,9 +278,7 @@ jobs:
         id: compile
         env:
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
-          KMI_LABEL: ${{ env.KMI_LABEL }}
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
-          ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}
         run: |
           source "$GITHUB_WORKSPACE/configs/sm8850_base.env"
           WORKDIR="$GITHUB_WORKSPACE/kernel_workspace"
@@ -375,7 +390,6 @@ jobs:
       - name: Layer 2 Anti-Brick Gate — QEMU ARM64 Boot Smoke Test
         env:
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
-          ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/dist"
           scripts/qemu_boot_test.sh \
@@ -395,10 +409,8 @@ jobs:
       - name: Layer 1 Gate & package AnyKernel3 + raw Image
         env:
           KERNEL_BRANCH: ${{ inputs.kernel_branch }}
-          UPSTREAM_SHA: ${{ env.UPSTREAM_SHA }}
           BBRV3_ENABLE: ${{ inputs.bbrv3_enable }}
           ADIOS_ENABLE: ${{ inputs.adios_enable }}
-          ADIOS_EFFECTIVE: ${{ env.ADIOS_EFFECTIVE }}
           LZ4_ZSTD_ENABLE: ${{ inputs.lz4_zstd_enable }}
         run: |
           scripts/package_anykernel3.sh \
@@ -444,6 +456,7 @@ jobs:
           KMI_LABEL=""
           BASE_VER=""
           KERNEL_RELEASE=""
+          UPSTREAM_SHA="unknown"
           ZIP_NAME=""
           BBRV3_ENABLE="false"
           ADIOS_EFFECTIVE="false"
@@ -453,6 +466,7 @@ jobs:
               KMI_LABEL)       KMI_LABEL="$v" ;;
               BASE_VER)        BASE_VER="$v" ;;
               KERNEL_RELEASE)  KERNEL_RELEASE="$v" ;;
+              UPSTREAM_SHA)    UPSTREAM_SHA="$v" ;;
               ZIP_NAME)        ZIP_NAME="$v" ;;
               BBRV3_ENABLE)    BBRV3_ENABLE="$v" ;;
               ADIOS_EFFECTIVE) ADIOS_EFFECTIVE="$v" ;;
@@ -479,20 +493,27 @@ jobs:
             EXP_NOTICE=$'\n> [!WARNING]\n> **實驗組態提示**：本建置開啟了 `lz4_zstd_enable=true`（LZ4 1.10.0 + ZSTD 1.5.7），會變動 `LZ4_*` / `zstd_*` 匯出符號之 DWARF CRC，已自動隔離為 Pre-release。\n'
           fi
 
+          BBR_DEFAULT_NOTE="原生 \`bbr\`"
+          [[ "$BBRV3_ENABLE" == "true" ]] && BBR_DEFAULT_NOTE="\`bbr3\`（與原生 \`bbr\`/\`cubic\`/\`westwood\` 並存）"
+
           TAG="nezha-${KMI_LABEL}-${BASE_VER}-noksu${TAG_SUFFIX}-$(date +'%Y%m%d-%H%M')"
           RELEASE_TITLE="${TITLE_PREFIX}Xiaomi 17 Ultra (nezha) ${KMI_LABEL} ${BASE_VER} | No-KSU Pure GKI Kernel"
 
           cat > RELEASE_NOTES.md <<EOF
           ## ${RELEASE_TITLE}
           ${EXP_NOTICE}
-          - **基礎來源**：\`cctv18/android_gki_kernel_common\`（\`${{ inputs.kernel_branch }}\` / \`${KERNEL_RELEASE}\` / **${KMI_LABEL}**）
+          - **基礎來源**：\`cctv18/android_gki_kernel_common\`（\`${{ inputs.kernel_branch }}\` @ \`${UPSTREAM_SHA}\` / \`${KERNEL_RELEASE}\` / **${KMI_LABEL}**）
           - **Root 模式**：**No-KSU (Pure Boot)** — 保留您裝置 \`init_boot\` 既有 Root（KernelSU LKM / Magisk / APatch），避免雙重鉤子衝突；本倉庫僅產出純淨內核，使用者空間統一由 **\`NezhaControl\` ROM** 端接管。
-          - **ABI / KMI 一致性**：嚴格保持原生 \`LTO=none\` + \`GENDWARFKSYMS --stable\` + \`DWARF5\` + \`RFKILL=m\` + \`ZRAM=m\` + \`EROFS_FS_ZIP=y\` + \`LZ4_DECOMPRESS=y\`，確保核心符號 CRC 與原廠 \`vendor_dlkm\` / \`system_dlkm\` 相容。
-          - **功能開關**：\`BBRv3=${BBRV3_ENABLE:-false}\`（零 ABI 變動 \`tcp_bbr3\`、開機預設為原生 \`bbr\`）、\`ADIOS=${ADIOS_EFFECTIVE:-false}\`、\`LZ4/ZSTD(實驗)=${LZ4_ZSTD_ENABLE:-false}\` + 原生 \`bbr\`/\`cubic\`/\`westwood\` + \`fq_codel\`/\`fq\`/\`fq_pie\`/\`cake\` + \`MGLRU\`（預設啟用）+ \`WQ_POWER_EFFICIENT_DEFAULT=y\` + \`WQ_WATCHDOG=n\` / \`PID_IN_CONTEXTIDR=n\` + 小米 SM8850 必要 DRM 修復。
+          - **ABI / KMI 一致性**：嚴格保持原生 \`LTO=none\` + \`GENDWARFKSYMS --stable\` + \`DWARF5\` + \`HZ_250=y\` + \`RFKILL=m\` + \`ZRAM=m\` + \`EROFS_FS_ZIP=y\` + \`LZ4_DECOMPRESS=y\`，確保核心符號 CRC 與原廠 \`vendor_dlkm\` / \`system_dlkm\` 相容。
+          - **功能開關**：\`BBRv3=${BBRV3_ENABLE:-false}\`（零 ABI 變動 \`tcp_bbr3\`，開機預設為 ${BBR_DEFAULT_NOTE}）、\`ADIOS=${ADIOS_EFFECTIVE:-false}\`、\`LZ4/ZSTD(實驗)=${LZ4_ZSTD_ENABLE:-false}\` + \`fq\`（預設）/\`fq_codel\`/\`cake\` + \`MGLRU\`（預設啟用）+ \`TRANSPARENT_HUGEPAGE_MADVISE\`（KMI 安全條件啟用）+ \`RCU_LAZY\`（KMI 安全條件預設啟用）+ \`EROFS_FS_PCPU_KTHREAD\`（分支支援時啟用）+ \`WQ_POWER_EFFICIENT_DEFAULT=y\` + \`WQ_WATCHDOG=n\` / \`PID_IN_CONTEXTIDR=n\` + 小米 SM8850 必要 DRM 修復。
           - **三層防死機驗證**：
-            1. **第 1 層**：Image 二進位/大小檢查 + \`LTO_NONE\` / \`GENDWARFKSYMS --stable\` / \`MODVERSIONS\` / \`EROFS_FS_ZIP\` + \`LZ4_DECOMPRESS\` / \`vmlinux.symvers\`（\`vendor_data_pad\` ABI CRC 與選用 \`configs/kmi_expected_crc.txt\`）驗證。
-            2. **第 2 層**：CI **QEMU ARM64** 免 \`sudo\` 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`cubic/bbr/westwood\`、啟用時驗證 \`bbr3\` sysctl/參數節點、\`adios\` 排程器註冊與零 Panic/Oops）。
-            3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + 嚴格 \`boot\`-only（\`split_boot; flash_boot;\`，絕不碰觸 \`init_boot\`、\`vbmeta\` 或 \`ramdisk\`），刷前以 1M 區塊高速備份目標 \`boot\` 分區至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`。
+            1. **第 1 層**：Image 二進位/大小檢查 + \`LTO_NONE\` / \`GENDWARFKSYMS --stable\` / \`MODVERSIONS\` / \`HZ_250\` / \`DEFAULT_FQ\` / \`EROFS_FS_ZIP\` + \`LZ4_DECOMPRESS\` / \`vmlinux.symvers\`（\`vendor_data_pad\` ABI CRC 與選用 \`configs/kmi_expected_crc.txt\`）驗證。
+            2. **第 2 層**：CI **QEMU ARM64** 免 \`sudo\` 實機開機冒煙測試（驗證 \`NEZHA_QEMU_BOOT_OK\`、\`default_qdisc=fq\`、MGLRU 非零、\`enable_rcu_lazy=Y\`、開機預設演算法、啟用時驗證 \`bbr3<->bbr\` sysctl 與 \`bbr3_beta\` 讀寫、\`adios\` 排程器註冊與零 Panic/Oops）。
+            3. **第 3 層**：AnyKernel3 鎖死 \`nezha\` + \`kmi_gen.txt\` KMI5/KMI6 世代防呆 + 嚴格 \`boot\`-only（\`split_boot; flash_boot;\`，絕不碰觸 \`init_boot\`、\`vbmeta\` 或 \`ramdisk\`），刷前以 1M 區塊高速備份目標 \`boot\` 分區並永久保留 \`boot_known_good.img\` 至 \`/data/adb/nezha_backups/\` 與 \`/sdcard/Download/nezha_backups/\`。
+
+          ### 實機確認提示
+          - 上游 \`gki_defconfig\` 已內建 \`CONFIG_RCU_NOCB_CPU_DEFAULT_ALL=y\`，因此 \`CONFIG_RCU_LAZY\` 預設即對全核心生效（除非 bootloader cmdline 主動覆寫 \`rcu_nocbs\`）；可透過 \`cat /sys/module/rcutree/parameters/enable_rcu_lazy\` 確認為 \`Y\`。
+          - 上游 \`menu\` cpuidle governor 評分高於 \`teo\`（20 vs 19）；建議由 \`NezhaControl\` ROM 檢查 \`/sys/devices/system/cpu/cpuidle/current_governor\`（若未由 \`qcom-lpm\` 接管且仍為 \`menu\`，可切換至 \`teo\`）。
 
           ### 刷入方式
           - **推薦**：於電腦端以 \`magiskboot\` 將隨附的原始 \`Image\` 重打包進對應版本的原廠 \`boot.img\` 後刷入。

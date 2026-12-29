@@ -103,15 +103,13 @@ kcfg \
   --enable TCP_CONG_BBR \
   --enable TCP_CONG_WESTWOOD \
   --disable DEFAULT_CUBIC \
-  --enable DEFAULT_BBR \
-  --set-str DEFAULT_TCP_CONG "bbr" \
   --enable NET_SCH_FQ \
   --enable NET_SCH_FQ_CODEL \
-  --enable NET_SCH_PIE \
-  --enable NET_SCH_FQ_PIE \
   --enable NET_SCH_CAKE \
   --enable NET_SCH_DEFAULT \
-  --enable DEFAULT_FQ_CODEL \
+  --disable DEFAULT_FQ_CODEL \
+  --enable DEFAULT_FQ \
+  --set-str DEFAULT_NET_SCH "fq" \
   --enable LRU_GEN \
   --enable LRU_GEN_ENABLED \
   --enable WQ_POWER_EFFICIENT_DEFAULT \
@@ -158,18 +156,27 @@ else
   echo "[INFO] EROFS_FS_PCPU_KTHREAD not present in fs/erofs/Kconfig on this branch, skipping."
 fi
 
-# Optional KMI-Safe BBRv3 (registered as "bbr3"; boot default is mainline "bbr" + fq_codel)
+# Optional KMI-Safe BBRv3 (registered as "bbr3"; becomes boot default when enabled, otherwise falls back to mainline "bbr")
 if [[ "$BBRV3_ENABLE" == "true" ]]; then
   if [[ ! -f "$COMMON_DIR/net/ipv4/tcp_bbr3.c" ]] || \
-     ! grep -q '^config TCP_CONG_BBR3' "$COMMON_DIR/net/ipv4/Kconfig"; then
-    echo "[ERROR] BBRV3_ENABLE=true but net/ipv4/tcp_bbr3.c or config TCP_CONG_BBR3 is missing!" >&2
+     ! grep -q '^config TCP_CONG_BBR3' "$COMMON_DIR/net/ipv4/Kconfig" || \
+     ! grep -q '^	config DEFAULT_BBR3' "$COMMON_DIR/net/ipv4/Kconfig"; then
+    echo "[ERROR] BBRV3_ENABLE=true but net/ipv4/tcp_bbr3.c or config TCP_CONG_BBR3/DEFAULT_BBR3 is missing!" >&2
     exit 1
   fi
-  kcfg --enable TCP_CONG_BBR3
-  echo "[+] KMI-Safe BBRv3 (CONFIG_TCP_CONG_BBR3=y, algo='bbr3') enabled; boot default is 'bbr'."
+  kcfg \
+    --enable TCP_CONG_BBR3 \
+    --disable DEFAULT_BBR \
+    --enable DEFAULT_BBR3 \
+    --set-str DEFAULT_TCP_CONG "bbr3"
+  echo "[+] KMI-Safe BBRv3 (CONFIG_TCP_CONG_BBR3=y, boot default='bbr3') enabled."
 else
-  kcfg --disable TCP_CONG_BBR3
-  echo "[+] KMI-Safe BBRv3 disabled (BBRV3_ENABLE=${BBRV3_ENABLE})."
+  kcfg \
+    --disable TCP_CONG_BBR3 \
+    --disable DEFAULT_BBR3 \
+    --enable DEFAULT_BBR \
+    --set-str DEFAULT_TCP_CONG "bbr"
+  echo "[+] KMI-Safe BBRv3 disabled (BBRV3_ENABLE=${BBRV3_ENABLE}); boot default is mainline 'bbr'."
 fi
 
 # Optional ADIOS I/O scheduler (auto-detects branch Kconfig support)

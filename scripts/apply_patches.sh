@@ -9,7 +9,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMMON_DIR="${1:?Usage: $0 <common_kernel_dir>}"
-BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
+BBRV3_ENABLE="${BBRV3_ENABLE:-true}"
 LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-false}"
 
 for flag_name in BBRV3_ENABLE LZ4_ZSTD_ENABLE; do

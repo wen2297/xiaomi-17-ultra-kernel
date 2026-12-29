@@ -139,7 +139,6 @@ static const int bbr3_probe_bw_gain[] = {
 static const u32 bbr3_full_bw_thresh = BBR3_UNIT * 5 / 4;
 static const u32 bbr3_full_bw_cnt = 3;
 static const u32 bbr3_extra_acked_win_rtts = 5;
-static const u32 bbr3_extra_acked_gain = BBR3_UNIT;
 static const u32 bbr3_probe_rtt_cwnd_gain = BBR3_UNIT / 2;
 
 static void bbr3_start_bw_probe_down(struct sock *sk);
@@ -384,8 +383,7 @@ static void bbr3_update_ack_aggregation(struct sock *sk,
 	struct tcp_sock *tp = tcp_sk(sk);
 	u32 now_us = (u32)tp->tcp_mstamp;
 
-	if (!bbr3_extra_acked_gain || rs->acked_sacked <= 0 ||
-	    rs->delivered < 0 || rs->interval_us <= 0)
+	if (rs->acked_sacked <= 0 || rs->delivered < 0 || rs->interval_us <= 0)
 		return;
 
 	if (bbr->round_start) {
@@ -401,13 +399,14 @@ static void bbr3_update_ack_aggregation(struct sock *sk,
 	epoch_us = now_us - bbr->ack_epoch_mstamp;
 	expected_acked = ((u64)bbr3_bw(sk) * epoch_us) >> BW_SCALE;
 	if ((u64)bbr->extra_acked_delivered <= expected_acked ||
-	    bbr->extra_acked_delivered + rs->acked_sacked >= (1U << 20)) {
+	    (u64)bbr->extra_acked_delivered + (u64)rs->acked_sacked >= (1U << 20)) {
 		bbr->extra_acked_delivered = 0;
 		bbr->ack_epoch_mstamp = now_us;
 		expected_acked = 0;
 	}
 
 	bbr->extra_acked_delivered += rs->acked_sacked;
+	expected_acked = min_t(u64, expected_acked, bbr->extra_acked_delivered);
 	extra_acked = bbr->extra_acked_delivered - (u32)expected_acked;
 	extra_acked = min(extra_acked, tcp_snd_cwnd(tp));
 	if (extra_acked > bbr->extra_acked[bbr->extra_acked_win_idx])
@@ -591,7 +590,9 @@ static void bbr3_update_cycle_phase(struct sock *sk,
 				u32 delta = bbr->bw_probe_up_acks / bbr->bw_probe_up_cnt;
 
 				bbr->bw_probe_up_acks -= delta * bbr->bw_probe_up_cnt;
-				bbr->inflight_hi += delta;
+				bbr->inflight_hi = min_t(u64,
+							 (u64)bbr->inflight_hi + delta,
+							 BBR3_INFINITE_U32 - 1);
 			}
 		}
 		if (inflight >= bbr3_inflight(sk, bbr3_max_bw(sk),
@@ -654,11 +655,13 @@ static void bbr3_update_min_rtt(struct sock *sk, const struct rate_sample *rs)
 	probe_rtt_expired = after(tcp_jiffies32,
 				  bbr->probe_rtt_min_stamp +
 				  msecs_to_jiffies(probe_rtt_win));
-	if (rs->rtt_us > 0 &&
-	    ((u32)rs->rtt_us < bbr->probe_rtt_min_us ||
-	     (probe_rtt_expired && !rs->is_ack_delayed))) {
-		bbr->probe_rtt_min_us = (u32)rs->rtt_us;
-		bbr->probe_rtt_min_stamp = tcp_jiffies32;
+	if (rs->rtt_us > 0) {
+		bbr->has_seen_rtt = 1;
+		if ((u32)rs->rtt_us < bbr->probe_rtt_min_us ||
+		    (probe_rtt_expired && !rs->is_ack_delayed)) {
+			bbr->probe_rtt_min_us = (u32)rs->rtt_us;
+			bbr->probe_rtt_min_stamp = tcp_jiffies32;
+		}
 	}
 
 	min_rtt_expired = after(tcp_jiffies32,
@@ -669,7 +672,8 @@ static void bbr3_update_min_rtt(struct sock *sk, const struct rate_sample *rs)
 		bbr->min_rtt_stamp = bbr->probe_rtt_min_stamp;
 	}
 
-	if (probe_rtt_ms > 0 && probe_rtt_expired &&
+	if (probe_rtt_ms > 0 && probe_rtt_expired && bbr->has_seen_rtt &&
+	    bbr->min_rtt_us != BBR3_INFINITE_U32 &&
 	    !bbr->idle_restart && bbr->mode != BBR3_PROBE_RTT) {
 		bbr->mode = BBR3_PROBE_RTT;
 		bbr3_save_cwnd(sk);

@@ -17,7 +17,7 @@ resolve_nezha_branch_meta "$KERNEL_BRANCH"
 ADIOS_ENABLE="${ADIOS_ENABLE:-false}"
 ADIOS_EFFECTIVE="${ADIOS_EFFECTIVE:-false}"
 RCU_LAZY_EFFECTIVE="${RCU_LAZY_EFFECTIVE:-auto}"
-BBRV3_ENABLE="${BBRV3_ENABLE:-false}"
+BBRV3_ENABLE="${BBRV3_ENABLE:-true}"
 LZ4_ZSTD_ENABLE="${LZ4_ZSTD_ENABLE:-false}"
 
 VARIANT_TITLE="HyperOS (${KMI_LABEL})"
@@ -40,6 +40,7 @@ verify_dot_config() {
     CONFIG_DEBUG_INFO_DWARF5=y \
     CONFIG_RFKILL=m \
     CONFIG_ZRAM=m \
+    CONFIG_HZ_250=y \
     CONFIG_STACKPROTECTOR_STRONG=y \
     CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y \
     CONFIG_KASAN_HW_TAGS=y \
@@ -49,13 +50,11 @@ verify_dot_config() {
     CONFIG_TCP_CONG_CUBIC=y \
     CONFIG_TCP_CONG_BBR=y \
     CONFIG_TCP_CONG_WESTWOOD=y \
-    CONFIG_DEFAULT_BBR=y \
-    'CONFIG_DEFAULT_TCP_CONG="bbr"' \
     CONFIG_NET_SCH_FQ=y \
     CONFIG_NET_SCH_FQ_CODEL=y \
-    CONFIG_NET_SCH_FQ_PIE=y \
     CONFIG_NET_SCH_CAKE=y \
-    CONFIG_DEFAULT_FQ_CODEL=y \
+    CONFIG_DEFAULT_FQ=y \
+    'CONFIG_DEFAULT_NET_SCH="fq"' \
     CONFIG_EROFS_FS=y \
     CONFIG_EROFS_FS_ZIP=y \
     CONFIG_LZ4_DECOMPRESS=y \
@@ -124,9 +123,15 @@ verify_dot_config() {
 
   if [[ "$BBRV3_ENABLE" == "true" ]]; then
     grep -Fxq 'CONFIG_TCP_CONG_BBR3=y' "$dot_config" || { echo "[ERROR] CONFIG_TCP_CONG_BBR3=y missing when BBRV3_ENABLE=true!" >&2; exit 1; }
-  elif grep -Eq '^CONFIG_TCP_CONG_BBR3=[ym]$' "$dot_config"; then
-    echo "[ERROR] CONFIG_TCP_CONG_BBR3 unexpectedly enabled when BBRV3_ENABLE=false!" >&2
-    exit 1
+    grep -Fxq 'CONFIG_DEFAULT_BBR3=y' "$dot_config" || { echo "[ERROR] CONFIG_DEFAULT_BBR3=y missing when BBRV3_ENABLE=true!" >&2; exit 1; }
+    grep -Fxq 'CONFIG_DEFAULT_TCP_CONG="bbr3"' "$dot_config" || { echo "[ERROR] CONFIG_DEFAULT_TCP_CONG=\"bbr3\" missing when BBRV3_ENABLE=true!" >&2; exit 1; }
+  else
+    if grep -Eq '^(CONFIG_TCP_CONG_BBR3|CONFIG_DEFAULT_BBR3)=[ym]$' "$dot_config"; then
+      echo "[ERROR] CONFIG_TCP_CONG_BBR3/CONFIG_DEFAULT_BBR3 unexpectedly enabled when BBRV3_ENABLE=false!" >&2
+      exit 1
+    fi
+    grep -Fxq 'CONFIG_DEFAULT_BBR=y' "$dot_config" || { echo "[ERROR] CONFIG_DEFAULT_BBR=y missing when BBRV3_ENABLE=false!" >&2; exit 1; }
+    grep -Fxq 'CONFIG_DEFAULT_TCP_CONG="bbr"' "$dot_config" || { echo "[ERROR] CONFIG_DEFAULT_TCP_CONG=\"bbr\" missing when BBRV3_ENABLE=false!" >&2; exit 1; }
   fi
 
   if [[ "$ADIOS_EFFECTIVE" == "true" ]]; then
@@ -137,18 +142,9 @@ verify_dot_config() {
     exit 1
   fi
 
-  # RFKILL and ZRAM must be =m (checked above), never built-in =y
-  local built_in_forbidden
-  for built_in_forbidden in CONFIG_RFKILL=y CONFIG_ZRAM=y; do
-    if grep -Fxq "$built_in_forbidden" "$dot_config"; then
-      echo "[ERROR] Forbidden built-in option $built_in_forbidden enabled (must remain =m)!" >&2
-      exit 1
-    fi
-  done
-
   # Subsystems forbidden as BOTH =y and =m
   local forbidden_hit
-  forbidden_hit="$(grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LTO_CLANG_THIN|CONFIG_LTO_CLANG_FULL|CONFIG_GENKSYMS|CONFIG_WQ_WATCHDOG|CONFIG_PID_IN_CONTEXTIDR|CONFIG_DEFAULT_BBR3|CONFIG_TRIM_UNUSED_KSYMS|CONFIG_MODULE_SIG_FORCE|CONFIG_MODULE_SIG_PROTECT|CONFIG_REKERNEL|CONFIG_REKERNEL_NETWORK|CONFIG_BBG|CONFIG_TCP_CONG_BRUTAL|CONFIG_IP_SET|CONFIG_IP6_NF_NAT|CONFIG_IP6_NF_TARGET_MASQUERADE|CONFIG_SYSVIPC)=[ym]$' "$dot_config" || true)"
+  forbidden_hit="$(grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LTO_CLANG_THIN|CONFIG_LTO_CLANG_FULL|CONFIG_GENKSYMS|CONFIG_WQ_WATCHDOG|CONFIG_PID_IN_CONTEXTIDR|CONFIG_TRIM_UNUSED_KSYMS|CONFIG_MODULE_SIG_FORCE|CONFIG_MODULE_SIG_PROTECT|CONFIG_REKERNEL|CONFIG_REKERNEL_NETWORK|CONFIG_BBG|CONFIG_TCP_CONG_BRUTAL|CONFIG_IP_SET|CONFIG_IP6_NF_NAT|CONFIG_IP6_NF_TARGET_MASQUERADE|CONFIG_SYSVIPC)=[ym]$' "$dot_config" || true)"
   if [[ -n "$forbidden_hit" ]]; then
     echo "[ERROR] Forbidden option(s) unexpectedly enabled in .config:" >&2
     echo "$forbidden_hit" >&2
@@ -313,19 +309,15 @@ sed \
   "$REPO_ROOT/anykernel3/anykernel.sh" > "$AK3_DIR/anykernel.sh"
 
 # Write KMI generation tag for AnyKernel3 pre-flash guard (android16-6 / android16-5)
-EXPECTED_KMI_TAG="${KMI_GEN:-}"
-if [[ -z "$EXPECTED_KMI_TAG" ]]; then
-  case "$KMI_LABEL" in
-    KMI6*) EXPECTED_KMI_TAG="android16-6" ;;
-    KMI5*) EXPECTED_KMI_TAG="android16-5" ;;
-    *)     EXPECTED_KMI_TAG="unknown" ;;
-  esac
-fi
-printf '%s\n' "$EXPECTED_KMI_TAG" > "$AK3_DIR/kmi_gen.txt"
+printf '%s\n' "$KMI_GEN" > "$AK3_DIR/kmi_gen.txt"
 
 BUILD_TIME="$(TZ='Asia/Taipei' date +'%Y-%m-%d %H:%M:%S %Z')"
 QEMU_ALGO_SUMMARY="cubic/bbr/westwood (default=bbr)"
-[[ "$BBRV3_ENABLE" == "true" ]] && QEMU_ALGO_SUMMARY="cubic/bbr/bbr3/westwood (default=bbr, bbr3<->bbr sysctl & params verified)"
+BBR_DEFAULT_SUMMARY="bbr (default), cubic, westwood"
+[[ "$BBRV3_ENABLE" == "true" ]] && {
+  QEMU_ALGO_SUMMARY="cubic/bbr/bbr3/westwood (default=bbr3, bbr3<->bbr sysctl & bbr3_beta rw verified)"
+  BBR_DEFAULT_SUMMARY="bbr3 (default), bbr, cubic, westwood"
+}
 [[ "$ADIOS_EFFECTIVE" == "true" ]] && QEMU_ALGO_SUMMARY="${QEMU_ALGO_SUMMARY} + adios registered"
 
 LZ4_ZSTD_DESC="${LZ4_ZSTD_ENABLE}"
@@ -342,13 +334,13 @@ Root Mode: No-KSU (Pure Boot — preserves init_boot LKM / Magisk / APatch Root)
 ABI & Security Gates:
   - KMI Parity: LTO=none + GENDWARFKSYMS (--stable) + DWARF5 + Modversions (RFKILL=m, ZRAM=m)
   - KMI Symbol CRCs: module_layout=${MODULE_LAYOUT_CRC:-unknown}, vendor_data_pad=${VENDOR_DATA_PAD_CRC:-unknown}, LZ4_decompress_safe=${LZ4_DECOMPRESS_CRC:-unknown}
-  - EROFS & Security: EROFS_FS=y, EROFS_FS_ZIP=y, LZ4_DECOMPRESS=y, StackProtector Strong + KASAN HW Tags + KFENCE
-  - QEMU ARM64 Boot Smoke Test: verified (NEZHA_QEMU_BOOT_OK + ${QEMU_ALGO_SUMMARY})
+  - EROFS & Security: EROFS_FS=y, EROFS_FS_ZIP=y, LZ4_DECOMPRESS=y, HZ_250=y, StackProtector Strong + KASAN HW Tags + KFENCE
+  - QEMU ARM64 Boot Smoke Test: verified (NEZHA_QEMU_BOOT_OK + MGLRU + RCU_LAZY + ${QEMU_ALGO_SUMMARY})
   - AnyKernel3 Strictly Boot-Only (nezha locked, KMI gen guard, 1M-block pre-flash boot backup + boot_known_good.img, never touches init_boot): enabled
 Feature Flags:
   - Built-in KernelSU: false (No-KSU)
   - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (zero struct ABI changes, runtime params in /sys/module/tcp_bbr3/parameters/, algo='bbr3')
-  - Native Network + Memory: bbr (default), cubic, westwood + fq_codel (default), fq, fq_pie, cake + MGLRU (default-on) + WQ_POWER_EFFICIENT_DEFAULT
+  - Native Network + Memory: ${BBR_DEFAULT_SUMMARY} + fq (default), fq_codel, cake + MGLRU (default-on) + WQ_POWER_EFFICIENT_DEFAULT
   - KMI-Safe Tuning: CC_OPTIMIZE_FOR_PERFORMANCE (-O2), CPU_IDLE_GOV_TEO, WQ_WATCHDOG=n, PID_IN_CONTEXTIDR=n, RCU_LAZY=${RCU_LAZY_EFFECTIVE}
   - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
   - LZ4 / ZSTD Patches: ${LZ4_ZSTD_DESC}

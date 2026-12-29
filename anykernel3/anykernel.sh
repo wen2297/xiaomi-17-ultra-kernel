@@ -56,7 +56,7 @@ if [ -s "$KMI_GEN_FILE" ]; then
                     *"$EXPECTED_KMI"*) ;;
                     *)
                         ui_print "! KMI 世代不符：本包僅供 ${EXPECTED_KMI}，裝置目前為 ${CUR_UNAME}，已中止刷入！"
-                        abort
+                        abort "Anti-Brick Abort: KMI generation mismatch (${EXPECTED_KMI} required, got ${CUR_UNAME})!"
                         ;;
                 esac
                 ;;
@@ -84,10 +84,9 @@ if [ ! -s "${BK_DIR_ADB}/boot_known_good.img" ]; then
     fi
 fi
 
-# Keep only the latest 3 timestamped backups in /data/adb/nezha_backups (never deletes boot_known_good.img)
+# Keep only the latest 3 timestamped nezha_boot*.img backups (never touches boot_known_good.img)
 # shellcheck disable=SC2012
 ls -1t "$BK_DIR_ADB"/nezha_boot*.img 2>/dev/null | sed -n '4,$p' | while IFS= read -r oldf; do
-    [ "$(basename "$oldf")" = "boot_known_good.img" ] && continue
     rm -f "$oldf" 2>/dev/null || true
 done
 
@@ -103,7 +102,6 @@ if [ -d "/sdcard/Download" ]; then
         fi
         # shellcheck disable=SC2012
         ls -1t "$BK_DIR_SD"/nezha_boot*.img 2>/dev/null | sed -n '4,$p' | while IFS= read -r oldf; do
-            [ "$(basename "$oldf")" = "boot_known_good.img" ] && continue
             rm -f "$oldf" 2>/dev/null || true
         done
     fi
