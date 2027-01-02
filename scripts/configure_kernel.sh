@@ -113,6 +113,7 @@ kcfg \
   --enable LRU_GEN \
   --enable LRU_GEN_ENABLED \
   --enable WQ_POWER_EFFICIENT_DEFAULT \
+  --enable CRYPTO_AES_ARM64_CE_CCM \
   --enable TMPFS_XATTR \
   --enable TMPFS_POSIX_ACL \
   --disable KSU \
@@ -125,6 +126,14 @@ kcfg \
   --disable IP6_NF_NAT \
   --disable IP6_NF_TARGET_MASQUERADE \
   --disable SYSVIPC
+
+# KMI-safe Writeback Throttling default-on: enable BLK_WBT_MQ ONLY if upstream gki_defconfig already enables BLK_WBT=y
+if grep -Fxq 'CONFIG_BLK_WBT=y' "$DEFCONFIG"; then
+  kcfg --enable BLK_WBT_MQ
+  echo "[+] Upstream BLK_WBT detected (CONFIG_BLK_WBT=y); enforced CONFIG_BLK_WBT_MQ=y (2ms non-rotational default)."
+else
+  echo "[INFO] CONFIG_BLK_WBT is not enabled in upstream gki_defconfig; skipping BLK_WBT_MQ to protect KMI."
+fi
 
 # KMI-safe Transparent Hugepages: set MADVISE ONLY if upstream gki_defconfig already enables THP
 if grep -Fxq 'CONFIG_TRANSPARENT_HUGEPAGE=y' "$DEFCONFIG"; then

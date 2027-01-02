@@ -62,7 +62,10 @@ verify_dot_config() {
     CONFIG_UCLAMP_TASK=y \
     CONFIG_UCLAMP_TASK_GROUP=y \
     CONFIG_CGROUP_FREEZER=y \
-    CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y; do
+    CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y \
+    CONFIG_CRYPTO_AES_ARM64_CE_CCM=y \
+    CONFIG_BLK_WBT=y \
+    CONFIG_BLK_WBT_MQ=y; do
     grep -Fxq "$cfg" "$dot_config" || { echo "[ERROR] Mandatory option $cfg missing in .config!" >&2; exit 1; }
   done
 
@@ -341,7 +344,7 @@ Feature Flags:
   - Built-in KernelSU: false (No-KSU)
   - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (zero struct ABI changes, runtime params in /sys/module/tcp_bbr3/parameters/, algo='bbr3')
   - Native Network + Memory: ${BBR_DEFAULT_SUMMARY} + fq (default), fq_codel, cake + MGLRU (default-on) + WQ_POWER_EFFICIENT_DEFAULT
-  - KMI-Safe Tuning: CC_OPTIMIZE_FOR_PERFORMANCE (-O2), CPU_IDLE_GOV_TEO, WQ_WATCHDOG=n, PID_IN_CONTEXTIDR=n, RCU_LAZY=${RCU_LAZY_EFFECTIVE}
+  - KMI-Safe Tuning: CC_OPTIMIZE_FOR_PERFORMANCE (-O2), CPU_IDLE_GOV_TEO, CRYPTO_AES_ARM64_CE_CCM=y, BLK_WBT_MQ=y, WQ_WATCHDOG=n, PID_IN_CONTEXTIDR=n, RCU_LAZY=${RCU_LAZY_EFFECTIVE}
   - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
   - LZ4 / ZSTD Patches: ${LZ4_ZSTD_DESC}
   - Userspace Control: Pure Kernel — controlled by NezhaControl ROM

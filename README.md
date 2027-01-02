@@ -11,7 +11,7 @@
 1. **極簡 `cctv18` `android16-6.12` GKI 管線**
    - 來源：`cctv18/android_gki_kernel_common`（預設 `android16-6.12-2026-03` = `6.12.69+` / `KMI6-HyperOS4`；備選 `android16-6.12-2025-06` = `6.12.23+` / `KMI5-HyperOS3`）。
    - 嚴格維持 **`LTO_NONE` + `GENDWARFKSYMS --stable` + `DWARF5` + `RFKILL=m` + `ZRAM=m`**，並驗證 **`CONFIG_EROFS_FS=y`、`CONFIG_EROFS_FS_ZIP=y`、`CONFIG_LZ4_DECOMPRESS=y`**，確保與原廠 `vendor_dlkm` / `system_dlkm` 的 symbol CRC 完全相符。
-   - KMI-Safe 精簡：`CC_OPTIMIZE_FOR_PERFORMANCE`（`-O2`）、`CPU_IDLE_GOV_TEO=y`、`WQ_WATCHDOG=n`、`PID_IN_CONTEXTIDR=n`、`WQ_POWER_EFFICIENT_DEFAULT=y`、`EROFS_FS_PCPU_KTHREAD=y`（含 `HIPRI`），並於上游已開 THP / RCU Lazy 時強制 `TRANSPARENT_HUGEPAGE_MADVISE=y` 與 `RCU_LAZY_DEFAULT_OFF=n`（搭配上游 `CONFIG_RCU_NOCB_CPU_DEFAULT_ALL=y`）；保留 `SOFTLOCKUP_DETECTOR=y`、`KASAN_HW_TAGS=y`、`KFENCE=y`、`HZ_250=y`、`CONFIG_LRU_GEN_ENABLED=y` 與 `CONFIG_DEFAULT_FQ=y`。
+   - KMI-Safe 精簡：`CC_OPTIMIZE_FOR_PERFORMANCE`（`-O2`）、`CPU_IDLE_GOV_TEO=y`、`WQ_WATCHDOG=n`、`PID_IN_CONTEXTIDR=n`、`WQ_POWER_EFFICIENT_DEFAULT=y`、`CRYPTO_AES_ARM64_CE_CCM=y`、`BLK_WBT_MQ=y`、`EROFS_FS_PCPU_KTHREAD=y`（含 `HIPRI`），並於上游已開 THP / RCU Lazy 時強制 `TRANSPARENT_HUGEPAGE_MADVISE=y` 與 `RCU_LAZY_DEFAULT_OFF=n`（搭配上游 `CONFIG_RCU_NOCB_CPU_DEFAULT_ALL=y`）；保留 `SOFTLOCKUP_DETECTOR=y`、`KASAN_HW_TAGS=y`、`KFENCE=y`、`HZ_250=y`、`CONFIG_LRU_GEN_ENABLED=y` 與 `CONFIG_DEFAULT_FQ=y`。
    - 原生內建：`bbr3`（啟用時預設）/ `bbr` / `cubic` / `westwood` + `fq`（預設）/ `fq_codel` / `cake` + `MGLRU`。
    - 必要補丁：小米 SM8850 DRM clone validation bypass 與舊版 `6.12.23` DMV debug hooks（嚴格 `-F 0` 零模糊套用）。
 
