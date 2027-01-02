@@ -1,0 +1,75 @@
+From: Xiaomi 17 Ultra SM8850 Kernel Project
+Subject: [PATCH] net: raise KMI-safe TCP/UDP buffer ceilings and RX backlog for 5G/Wi-Fi 6E/7
+
+Eliminate client-side high-BDP and wireless burst bottlenecks without altering
+any exported structs, types, or KMI symbol CRCs (all values remain standard
+runtime sysctls):
+- net/ipv4/tcp.c: raise auto-tuned tcp_rmem ceiling 6MB -> 16MB (default 256KB)
+  and tcp_wmem ceiling 4MB -> 8MB (default 64KB), still safely bounded by
+  nr_free_buffer_pages() << (PAGE_SHIFT - 7) on low-RAM environments.
+- net/core/sock.c: raise sysctl_rmem_max -> 16MB and sysctl_wmem_max -> 8MB
+  (keeping rmem_default/wmem_default untouched so small sockets use no extra RAM)
+  so QUIC/HTTP3 (YouTube/Chrome/IG/LINE/Games/WireGuard) UDP buffers are not
+  capped at 208KB.
+- net/core/hotdata.c: raise netdev_max_backlog 1000 -> 4096 and
+  netdev_budget 300 -> 600 (keeping 2-jiffy budget_usecs cap) to prevent
+  softirq RX queue drops during Wi-Fi 6E/7 & 5G CA bursts.
+
+diff --git a/net/core/hotdata.c b/net/core/hotdata.c
+--- a/net/core/hotdata.c
++++ b/net/core/hotdata.c
+@@ -10,12 +10,12 @@ struct net_hotdata net_hotdata __cacheline_aligned = {
+ 	.ptype_all = LIST_HEAD_INIT(net_hotdata.ptype_all),
+ 	.gro_normal_batch = 8,
+ 
+-	.netdev_budget = 300,
++	.netdev_budget = 600,
+ 	/* Must be at least 2 jiffes to guarantee 1 jiffy timeout */
+ 	.netdev_budget_usecs = 2 * USEC_PER_SEC / HZ,
+ 
+ 	.tstamp_prequeue = 1,
+-	.max_backlog = 1000,
++	.max_backlog = 4096,
+ 	.dev_tx_weight = 64,
+ 	.dev_rx_weight = 64,
+ 	.sysctl_max_skb_frags = MAX_SKB_FRAGS,
+diff --git a/net/core/sock.c b/net/core/sock.c
+--- a/net/core/sock.c
++++ b/net/core/sock.c
+@@ -281,9 +281,9 @@ static struct lock_class_key af_elock_keys[AF_MAX];
+ static struct lock_class_key af_kern_callback_keys[AF_MAX];
+ 
+ /* Run time adjustable parameters. */
+-__u32 sysctl_wmem_max __read_mostly = SK_WMEM_MAX;
++__u32 sysctl_wmem_max __read_mostly = 8 * 1024 * 1024;
+ EXPORT_SYMBOL(sysctl_wmem_max);
+-__u32 sysctl_rmem_max __read_mostly = SK_RMEM_MAX;
++__u32 sysctl_rmem_max __read_mostly = 16 * 1024 * 1024;
+ EXPORT_SYMBOL(sysctl_rmem_max);
+ __u32 sysctl_wmem_default __read_mostly = SK_WMEM_MAX;
+ __u32 sysctl_rmem_default __read_mostly = SK_RMEM_MAX;
+diff --git a/net/ipv4/tcp.c b/net/ipv4/tcp.c
+--- a/net/ipv4/tcp.c
++++ b/net/ipv4/tcp.c
+@@ -5162,16 +5162,16 @@ void __init tcp_init(void)
+ 	tcp_init_mem();
+ 	/* Set per-socket limits to no more than 1/128 the pressure threshold */
+ 	limit = nr_free_buffer_pages() << (PAGE_SHIFT - 7);
+-	max_wshare = min(4UL*1024*1024, limit);
+-	max_rshare = min(6UL*1024*1024, limit);
++	max_wshare = min(8UL*1024*1024, limit);
++	max_rshare = min(16UL*1024*1024, limit);
+ 
+ 	init_net.ipv4.sysctl_tcp_wmem[0] = PAGE_SIZE;
+-	init_net.ipv4.sysctl_tcp_wmem[1] = 16*1024;
++	init_net.ipv4.sysctl_tcp_wmem[1] = 64*1024;
+ 	init_net.ipv4.sysctl_tcp_wmem[2] = max(64*1024, max_wshare);
+ 
+ 	init_net.ipv4.sysctl_tcp_rmem[0] = PAGE_SIZE;
+-	init_net.ipv4.sysctl_tcp_rmem[1] = 131072;
+-	init_net.ipv4.sysctl_tcp_rmem[2] = max(131072, max_rshare);
++	init_net.ipv4.sysctl_tcp_rmem[1] = 262144;
++	init_net.ipv4.sysctl_tcp_rmem[2] = max(262144, max_rshare);
+ 
+ 	pr_info("Hash tables configured (established %u bind %u)\n",
+ 		tcp_hashinfo.ehash_mask + 1, tcp_hashinfo.bhash_size);

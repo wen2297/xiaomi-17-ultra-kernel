@@ -345,6 +345,7 @@ Feature Flags:
   - KMI-Safe BBRv3 (tcp_bbr3): ${BBRV3_ENABLE} (zero struct ABI changes, runtime params in /sys/module/tcp_bbr3/parameters/, algo='bbr3')
   - Native Network + Memory: ${BBR_DEFAULT_SUMMARY} + fq (default), fq_codel, cake + MGLRU (default-on) + WQ_POWER_EFFICIENT_DEFAULT
   - Taiwan CHT 4G/5G TCP Defaults: tcp_mtu_probing=1, tcp_slow_start_after_idle=0, tcp_keepalive=240/30/4, tcp_ecn=2, tcp_fastopen=3
+  - High-BDP 5G / Wi-Fi 6E/7 Buffers: rmem_max/tcp_rmem_max=16MB (def 256KB), wmem_max/tcp_wmem_max=8MB (def 64KB), netdev_max_backlog=4096, netdev_budget=600
   - KMI-Safe Tuning: CC_OPTIMIZE_FOR_PERFORMANCE (-O2), CPU_IDLE_GOV_TEO, CRYPTO_AES_ARM64_CE_CCM=y, BLK_WBT_MQ=y, WQ_WATCHDOG=n, PID_IN_CONTEXTIDR=n, RCU_LAZY=${RCU_LAZY_EFFECTIVE}
   - ADIOS I/O Scheduler: ${ADIOS_EFFECTIVE} (requested=${ADIOS_ENABLE})
   - LZ4 / ZSTD Patches: ${LZ4_ZSTD_DESC}

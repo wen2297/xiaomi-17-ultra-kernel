@@ -186,6 +186,12 @@ cat >> "$INIT_SCRIPT" <<'EOF'
 /bin/busybox echo "TCP_KEEPALIVE_PROBES=$(/bin/busybox cat /proc/sys/net/ipv4/tcp_keepalive_probes 2>/dev/null || /bin/busybox echo n/a)"
 /bin/busybox echo "TCP_ECN=$(/bin/busybox cat /proc/sys/net/ipv4/tcp_ecn 2>/dev/null || /bin/busybox echo n/a)"
 /bin/busybox echo "TCP_FASTOPEN=$(/bin/busybox cat /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null || /bin/busybox echo n/a)"
+/bin/busybox echo "RMEM_MAX=$(/bin/busybox cat /proc/sys/net/core/rmem_max 2>/dev/null || /bin/busybox echo n/a)"
+/bin/busybox echo "WMEM_MAX=$(/bin/busybox cat /proc/sys/net/core/wmem_max 2>/dev/null || /bin/busybox echo n/a)"
+/bin/busybox echo "NETDEV_MAX_BACKLOG=$(/bin/busybox cat /proc/sys/net/core/netdev_max_backlog 2>/dev/null || /bin/busybox echo n/a)"
+/bin/busybox echo "NETDEV_BUDGET=$(/bin/busybox cat /proc/sys/net/core/netdev_budget 2>/dev/null || /bin/busybox echo n/a)"
+/bin/busybox echo "TCP_RMEM=$(/bin/busybox tr '\t' ' ' < /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || /bin/busybox echo n/a)"
+/bin/busybox echo "TCP_WMEM=$(/bin/busybox tr '\t' ' ' < /proc/sys/net/ipv4/tcp_wmem 2>/dev/null || /bin/busybox echo n/a)"
 /bin/busybox echo "LRU_GEN_ENABLED=$(/bin/busybox cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null || /bin/busybox echo n/a)"
 /bin/busybox echo "RCU_LAZY_PARAM=$(/bin/busybox cat /sys/module/rcutree/parameters/enable_rcu_lazy 2>/dev/null || /bin/busybox echo n/a)"
 /bin/busybox echo "SECURITY_LSM=$(/bin/busybox cat /sys/kernel/security/lsm 2>/dev/null || /bin/busybox echo n/a)"
@@ -261,7 +267,7 @@ rm -rf "$QEMU_DIR"
 tr -d '\r' < "$LOG_OUT" > "${LOG_OUT}.clean" && mv -f "${LOG_OUT}.clean" "$LOG_OUT"
 
 echo "=== QEMU Boot Smoke Test Summary (rc=${QEMU_RC}) ==="
-tail -n 45 "$LOG_OUT"
+tail -n 50 "$LOG_OUT"
 
 FAIL=0
 if ! grep -Fq 'NEZHA_QEMU_BOOT_OK' "$LOG_OUT"; then
@@ -277,12 +283,25 @@ for expected_kv in \
   'TCP_KEEPALIVE_INTVL=30' \
   'TCP_KEEPALIVE_PROBES=4' \
   'TCP_ECN=2' \
-  'TCP_FASTOPEN=3'; do
+  'TCP_FASTOPEN=3' \
+  'RMEM_MAX=16777216' \
+  'WMEM_MAX=8388608' \
+  'NETDEV_MAX_BACKLOG=4096' \
+  'NETDEV_BUDGET=600'; do
   if ! grep -Fxq "$expected_kv" "$LOG_OUT"; then
     echo "[ERROR] QEMU smoke test FAILED: expected '${expected_kv}' missing in boot output!" >&2
     FAIL=1
   fi
 done
+
+if ! grep -Eq '^TCP_RMEM=4096 262144 [0-9]+$' "$LOG_OUT"; then
+  echo "[ERROR] QEMU smoke test FAILED: expected TCP_RMEM='4096 262144 <max>' missing in boot output!" >&2
+  FAIL=1
+fi
+if ! grep -Eq '^TCP_WMEM=4096 65536 [0-9]+$' "$LOG_OUT"; then
+  echo "[ERROR] QEMU smoke test FAILED: expected TCP_WMEM='4096 65536 <max>' missing in boot output!" >&2
+  FAIL=1
+fi
 
 LRU_VAL="$(sed -n 's/^LRU_GEN_ENABLED=//p' "$LOG_OUT" | tail -n 1)"
 if [[ -z "$LRU_VAL" || "$LRU_VAL" == "n/a" || "$LRU_VAL" == "0" || "$LRU_VAL" =~ ^0[xX]0+$ ]]; then
