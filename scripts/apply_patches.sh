@@ -4,8 +4,9 @@ set -euo pipefail
 # Strict zero-fuzz (-F 0) patch applier for Xiaomi 17 Ultra (nezha / SM8850) cctv18 6.12 GKI:
 #   1) Mandatory SM8850 DRM clone validation bypass (6.12.69+)
 #   2) Legacy 6.12.23 DMV debug vendor hooks (when absent upstream)
-#   3) Optional KMI-Safe BBRv3 (tcp_bbr3.c + Kconfig/Makefile; zero core struct edits)
-#   4) Optional Experimental cctv18 6.12 LZ4 1.10.0 + ZSTD 1.5.7 patches
+#   3) KMI-Safe Taiwan CHT 4G/5G TCP sysctl boot defaults (static tcp_sk_init() only)
+#   4) Optional KMI-Safe BBRv3 (tcp_bbr3.c + Kconfig/Makefile; zero core struct edits)
+#   5) Optional Experimental cctv18 6.12 LZ4 1.10.0 + ZSTD 1.5.7 patches
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMMON_DIR="${1:?Usage: $0 <common_kernel_dir>}"
@@ -82,7 +83,11 @@ else
   echo "[+] DMV debug vendor hooks already present upstream, skipping."
 fi
 
-# 3. Optional KMI-Safe BBRv3 (net/ipv4/tcp_bbr3.c + Kconfig/Makefile only; zero ABI edits)
+# 3. KMI-Safe Taiwan CHT 4G/5G TCP sysctl boot defaults (static tcp_sk_init() only; zero ABI edits)
+apply_strict_patch "Taiwan CHT 4G/5G TCP sysctl boot defaults" \
+  "$REPO_ROOT/patches/net/0002-tcp-cht-tw-mobile-defaults.patch"
+
+# 4. Optional KMI-Safe BBRv3 (net/ipv4/tcp_bbr3.c + Kconfig/Makefile only; zero ABI edits)
 if [[ "$BBRV3_ENABLE" == "true" ]]; then
   echo "[+] Installing KMI-Safe BBRv3 (net/ipv4/tcp_bbr3.c)..."
   cp -f "$REPO_ROOT/patches/net/tcp_bbr3.c" net/ipv4/tcp_bbr3.c
@@ -92,7 +97,7 @@ else
   echo "[+] KMI-Safe BBRv3 disabled (minimal boot-safe mode)."
 fi
 
-# 4. Optional Experimental cctv18 6.12 LZ4 1.10.0 (ARMv8 ASM) + ZSTD 1.5.7 patches
+# 5. Optional Experimental cctv18 6.12 LZ4 1.10.0 (ARMv8 ASM) + ZSTD 1.5.7 patches
 if [[ "$LZ4_ZSTD_ENABLE" == "true" ]]; then
   echo "[WARN] Experimental LZ4/ZSTD patchset enabled: modifies include/linux/lz4.h & zstd_lib.h (alters LZ4_*/zstd_* DWARF CRCs)."
   apply_strict_patch "LZ4 1.10.0 + ARMv8 ASM upgrade (experimental)" "$REPO_ROOT/patches/zram/001-lz4.patch"
